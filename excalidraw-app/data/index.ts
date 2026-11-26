@@ -25,6 +25,8 @@ import type {
   AppState,
   BinaryFileData,
   BinaryFiles,
+  CollaboratorActivity,
+  CollaboratorPointer,
   SocketId,
 } from "@excalidraw/excalidraw/types";
 import type { MakeBrand } from "@excalidraw/common/utility-types";
@@ -96,10 +98,11 @@ export type SocketUpdateDataSource = {
     type: WS_SUBTYPES.MOUSE_LOCATION;
     payload: {
       socketId: SocketId;
-      pointer: { x: number; y: number; tool: "pointer" | "laser" };
+      pointer: CollaboratorPointer;
       button: "down" | "up";
       selectedElementIds: AppState["selectedElementIds"];
       username: string;
+      activity?: CollaboratorActivity;
     };
   };
   USER_VISIBLE_SCENE_BOUNDS: {

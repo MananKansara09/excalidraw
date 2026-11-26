@@ -5,6 +5,7 @@ import {
   zoomToFitBounds,
   reconcileElements,
 } from "@excalidraw/excalidraw";
+import { getCollaboratorActivityLabel } from "@excalidraw/excalidraw/clients";
 import { ErrorDialog } from "@excalidraw/excalidraw/components/ErrorDialog";
 import { APP_NAME, cloneJSON, EVENT, toBrandedType } from "@excalidraw/common";
 import {
@@ -44,10 +45,12 @@ import type {
   OrderedExcalidrawElement,
 } from "@excalidraw/element/types";
 import type {
+  AppState,
   BinaryFileData,
   ExcalidrawImperativeAPI,
   SocketId,
   Collaborator,
+  CollaboratorActivity,
   Gesture,
   UserToFollow,
 } from "@excalidraw/excalidraw/types";
@@ -115,6 +118,7 @@ interface CollabState {
 
 export const activeRoomLinkAtom = atom<string | null>(null);
 export const userToFollowAtom = atom<UserToFollow | null>(null);
+export const followedUserActivityAtom = atom<string | null>(null);
 
 type CollabInstance = InstanceType<typeof Collab>;
 
@@ -149,6 +153,10 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   private collaborators = new Map<SocketId, Collaborator>();
   /** the socket ids of the users following the current user */
   private followedBy = new Set<SocketId>();
+  private lastLocalPointer: {
+    pointer: SocketUpdateDataSource["MOUSE_LOCATION"]["payload"]["pointer"];
+    button: "down" | "up";
+  } | null = null;
 
   constructor(props: CollabProps) {
     super(props);
@@ -232,9 +240,36 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     const unsubOnScrollChange = this.excalidrawAPI.onScrollChange(() =>
       throttledRelayUserViewportBounds(),
     );
+    const initialAppState = this.excalidrawAPI.getAppState();
+    let prevViewportWidth = initialAppState.width;
+    let prevViewportHeight = initialAppState.height;
+    let prevActivityKey = "";
+    const unsubOnChange = this.excalidrawAPI.onChange((_elements, appState) => {
+      if (
+        appState.width !== prevViewportWidth ||
+        appState.height !== prevViewportHeight
+      ) {
+        prevViewportWidth = appState.width;
+        prevViewportHeight = appState.height;
+        throttledRelayUserViewportBounds();
+      }
+
+      if (this.portal.isOpen()) {
+        const nextActivity = this.getActivityFromAppState(appState);
+        const nextKey = `${
+          nextActivity.tool ?? ""
+        }|${!!nextActivity.isEditingText}|${!!nextActivity.isDrawing}|${!!nextActivity.isPanning}`;
+        if (nextKey !== prevActivityKey) {
+          prevActivityKey = nextKey;
+          this.broadcastActivityChange(nextActivity);
+        }
+      }
+    });
     this.onUmmount = () => {
       unsubOnUserFollow();
       unsubOnScrollChange();
+      unsubOnChange();
+      this.broadcastActivityChange.cancel();
     };
 
     this.onOfflineStatusToggle();
@@ -430,6 +465,9 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       this.setIsCollaborating(false);
       this.setActiveRoomLink(null);
       appJotaiStore.set(userToFollowAtom, null);
+      appJotaiStore.set(followedUserActivityAtom, null);
+      this.lastLocalPointer = null;
+      this.broadcastActivityChange.cancel();
       this.collaborators = new Map();
       this.excalidrawAPI.updateScene({
         collaborators: this.collaborators,
@@ -629,7 +667,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
             );
             break;
           case WS_SUBTYPES.MOUSE_LOCATION: {
-            const { pointer, button, username, selectedElementIds } =
+            const { pointer, button, username, selectedElementIds, activity } =
               decryptedData.payload;
 
             const socketId: SocketUpdateDataSource["MOUSE_LOCATION"]["payload"]["socketId"] =
@@ -637,11 +675,25 @@ class Collab extends PureComponent<CollabProps, CollabState> {
               // @ts-ignore legacy, see #2094 (#2097)
               decryptedData.payload.socketID;
 
+            const existingActivity = this.collaborators.get(socketId)?.activity;
+            const resolvedActivity =
+              activity &&
+              existingActivity &&
+              existingActivity.tool === activity.tool &&
+              existingActivity.isEditingText === activity.isEditingText &&
+              existingActivity.isDrawing === activity.isDrawing &&
+              existingActivity.isPanning === activity.isPanning
+                ? existingActivity
+                : activity;
+
             this.updateCollaborator(socketId, {
               pointer,
               button,
               selectedElementIds,
               username,
+              ...(resolvedActivity !== undefined
+                ? { activity: resolvedActivity }
+                : {}),
             });
 
             break;
@@ -667,13 +719,19 @@ class Collab extends PureComponent<CollabProps, CollabState> {
             }
 
             const appState = this.excalidrawAPI.getAppState();
+            const fitted = zoomToFitBounds({
+              appState,
+              bounds: sceneBounds,
+              fit: "contain",
+            });
 
             this.excalidrawAPI.updateScene({
-              appState: zoomToFitBounds({
-                appState,
-                bounds: sceneBounds,
-                fit: "contain",
-              }).appState,
+              appState: {
+                scrollX: fitted.appState.scrollX,
+                scrollY: fitted.appState.scrollY,
+                zoom: fitted.appState.zoom,
+              },
+              captureUpdate: CaptureUpdateAction.NEVER,
             });
 
             break;
@@ -906,6 +964,8 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     const userToFollow = appJotaiStore.get(userToFollowAtom);
     if (userToFollow && !collaborators.has(userToFollow.socketId)) {
       this.setUserToFollow(null);
+    } else {
+      this.syncFollowedUserActivity();
     }
   }
 
@@ -922,11 +982,69 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     );
     collaborators.set(socketId, user);
     this.collaborators = collaborators;
+    this.syncFollowedUserActivity();
 
     this.excalidrawAPI.updateScene({
       collaborators,
     });
   };
+
+  private getActivityFromAppState = (
+    appState: Pick<
+      AppState,
+      | "activeTool"
+      | "editingTextElement"
+      | "newElement"
+      | "selectedLinearElement"
+      | "selectedElementsAreBeingDragged"
+    >,
+  ): CollaboratorActivity => ({
+    tool: appState.activeTool.type,
+    isEditingText: !!appState.editingTextElement,
+    isDrawing:
+      !!appState.newElement ||
+      !!appState.selectedLinearElement?.isEditing ||
+      appState.selectedElementsAreBeingDragged,
+    isPanning: appState.activeTool.type === "hand",
+  });
+
+  private syncFollowedUserActivity = () => {
+    const userToFollow = appJotaiStore.get(userToFollowAtom);
+    if (!userToFollow) {
+      appJotaiStore.set(followedUserActivityAtom, null);
+      return;
+    }
+    const followed = this.collaborators.get(userToFollow.socketId);
+    if (!followed) {
+      appJotaiStore.set(followedUserActivityAtom, null);
+      return;
+    }
+    appJotaiStore.set(
+      followedUserActivityAtom,
+      getCollaboratorActivityLabel(followed),
+    );
+  };
+
+  private broadcastActivityChange = throttle(
+    (activity: CollaboratorActivity) => {
+      if (!this.portal.socket || !this.portal.isOpen()) {
+        return;
+      }
+      const fallbackPointer: SocketUpdateDataSource["MOUSE_LOCATION"]["payload"]["pointer"] =
+        {
+          x: 0,
+          y: 0,
+          tool: activity.tool === "laser" ? "laser" : "pointer",
+          renderCursor: false,
+        };
+      this.portal.broadcastMouseLocation({
+        pointer: this.lastLocalPointer?.pointer ?? fallbackPointer,
+        button: this.lastLocalPointer?.button ?? "up",
+        activity,
+      });
+    },
+    CURSOR_SYNC_TIMEOUT,
+  );
 
   public setLastBroadcastedOrReceivedSceneVersion = (version: number) => {
     this.lastBroadcastedOrReceivedSceneVersion = version;
@@ -946,9 +1064,18 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       button: SocketUpdateDataSource["MOUSE_LOCATION"]["payload"]["button"];
       pointersMap: Gesture["pointers"];
     }) => {
-      payload.pointersMap.size < 2 &&
-        this.portal.socket &&
-        this.portal.broadcastMouseLocation(payload);
+      if (payload.pointersMap.size < 2 && this.portal.socket) {
+        this.lastLocalPointer = {
+          pointer: payload.pointer,
+          button: payload.button,
+        };
+        this.portal.broadcastMouseLocation({
+          ...payload,
+          activity: this.getActivityFromAppState(
+            this.excalidrawAPI.getAppState(),
+          ),
+        });
+      }
     },
     CURSOR_SYNC_TIMEOUT,
   );
@@ -1032,6 +1159,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     }
 
     appJotaiStore.set(userToFollowAtom, userToFollow);
+    this.syncFollowedUserActivity();
   };
 
   setUsername = (username: string) => {

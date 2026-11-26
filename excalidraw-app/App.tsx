@@ -42,6 +42,7 @@ import {
   XBrandIcon,
   DiscordIcon,
   ExcalLogo,
+  eyeIcon,
   usersIcon,
   exportToPlus,
   share,
@@ -96,6 +97,7 @@ import {
 import { APP_ROUTES } from "./app_routes";
 import Collab, {
   collabAPIAtom,
+  followedUserActivityAtom,
   isCollaboratingAtom,
   isOfflineAtom,
   userToFollowAtom,
@@ -413,6 +415,7 @@ const ExcalidrawWrapper = () => {
   });
   const collabError = useAtomValue(collabErrorIndicatorAtom);
   const userToFollow = useAtomValue(userToFollowAtom);
+  const followedUserActivity = useAtomValue(followedUserActivityAtom);
 
   const viewportStatusFrame = useMemo(
     () =>
@@ -420,6 +423,7 @@ const ExcalidrawWrapper = () => {
         ? {
             border: "var(--color-primary-hover)",
             label: {
+              icon: eyeIcon,
               label: (
                 <>
                   Following{" "}
@@ -435,13 +439,24 @@ const ExcalidrawWrapper = () => {
                   >
                     {userToFollow.username}
                   </span>
+                  {followedUserActivity && (
+                    <span
+                      style={{
+                        opacity: 0.85,
+                        fontSize: "0.7rem",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      • {followedUserActivity}
+                    </span>
+                  )}
                 </>
               ),
               onClose: () => collabAPI?.setUserToFollow(null),
             },
           }
         : null,
-    [userToFollow, collabAPI],
+    [userToFollow, followedUserActivity, collabAPI],
   );
 
   useHandleLibrary({
