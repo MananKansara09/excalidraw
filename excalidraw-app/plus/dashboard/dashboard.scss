@@ -1198,6 +1198,23 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
   gap: 0.75rem;
+
+  > li {
+    position: relative;
+  }
+
+  // sits on the tile, but outside its button
+  .dash-menu.dash-collection__menu {
+    position: absolute;
+    top: 50%;
+    right: 0.4rem;
+    transform: translateY(-50%);
+
+    // the open popup has to paint over the tiles and scenes below it
+    &:has([aria-expanded="true"]) {
+      z-index: 20;
+    }
+  }
 }
 
 .dash-folder {
@@ -1205,7 +1222,7 @@
   display: flex;
   align-items: center;
   gap: 0.6rem;
-  padding: 0.7rem 0.9rem;
+  padding: 0.7rem 2.6rem 0.7rem 0.9rem;
   border: 1px solid var(--dash-border);
   border-radius: 10px;
   background: var(--dash-panel);

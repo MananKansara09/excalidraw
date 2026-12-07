@@ -172,7 +172,9 @@ export const HistoryView = ({
       + New chat
     </button>
     {!chats.length && (
-      <div className="claude-log-empty">Past chats will show up here.</div>
+      <div className="claude-log-empty">
+        Past chats of this scene will show up here.
+      </div>
     )}
     {chats.map((chat) => (
       <div

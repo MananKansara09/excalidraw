@@ -1114,6 +1114,12 @@ const Dashboard = ({
                           {countIn(folder.id)}
                         </span>
                       </button>
+                      <CollectionMenu
+                        onNew={() => createCollection(folder)}
+                        onRename={() => renameCollection(folder)}
+                        onMove={() => setMovingFolder(folder)}
+                        onDelete={() => deleteCollection(folder)}
+                      />
                     </li>
                   ))}
                 </ul>

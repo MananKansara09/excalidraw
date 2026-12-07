@@ -3,7 +3,6 @@ import { newElementWith } from "@excalidraw/element";
 import clsx from "clsx";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { OrderedExcalidrawElement } from "@excalidraw/element/types";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 
 import { goToSignIn } from "../../plus/auth";
@@ -11,6 +10,11 @@ import { goToSignIn } from "../../plus/auth";
 import { HistoryView, LogsView, formatSize } from "./ClaudeViews";
 import { Markdown } from "./Markdown";
 import { ModelPicker } from "./ModelPicker";
+import {
+  deleteCheckpoints,
+  loadCheckpoint,
+  saveCheckpoint,
+} from "./checkpoints";
 import {
   disconnect,
   getModels,
@@ -20,7 +24,7 @@ import {
   streamChat,
   submitLoginCode,
 } from "./claudeBridge";
-import { loadChats, newChatId, saveChats } from "./history";
+import { isOnScene, loadChats, newChatId, saveChats } from "./history";
 import { applyOp, summarizeScene } from "./sceneOps";
 
 import "./ClaudePanel.scss";
@@ -595,6 +599,7 @@ const ThinkingBlock = ({
 /** one assistant's chat: the bottom bar or the side panel */
 export const ClaudePanel = ({
   agent,
+  sceneKey,
   active,
   layout,
   onLayout,
@@ -603,6 +608,8 @@ export const ClaudePanel = ({
   theme,
 }: {
   agent: Agent;
+  /** the open scene; the panel is remounted when it changes */
+  sceneKey: string;
   /** whether this is the assistant picked on the plate */
   active: boolean;
   layout: Layout;
@@ -618,7 +625,7 @@ export const ClaudePanel = ({
   const [view, setView] = useState<View>("chat");
   const [messages, setMessages] = useState<Message[]>([]);
   const [logs, setLogs] = useState<LogEvent[]>([]);
-  const [chats, setChats] = useState<Chat[]>(() => loadChats(agent.historyKey));
+  const [chats, setChats] = useState<Chat[]>([]);
   const [chatId, setChatId] = useState(newChatId);
   /** user-message id of the checkpoint shown in the bar (null = latest) */
   const [focusId, setFocusId] = useState<number | null>(null);
@@ -641,8 +648,6 @@ export const ClaudePanel = ({
   const sessionId = useRef<string | undefined>(undefined);
   const abortRef = useRef<AbortController | null>(null);
   const nextId = useRef(1);
-  /** the canvas as it was before each prompt, so any prompt can be rewound */
-  const checkpoints = useRef(new Map<number, OrderedExcalidrawElement[]>());
   const scrollRef = useRef<HTMLDivElement>(null);
   /** follow new output, until the reader scrolls up */
   const stickRef = useRef(true);
@@ -799,35 +804,50 @@ export const ClaudePanel = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [panelShown, wide, fitDrawing]);
 
+  // read after mount: a panel just closed for another scene saves on its way out
+  useEffect(() => setChats(loadChats(agent.historyKey)), [agent]);
+
   // keep this chat in the saved history
-  useEffect(() => {
+  const saveRef = useRef<() => void>(() => {});
+  saveRef.current = () => {
     if (!owner || !messages.length) {
       return;
     }
-    const id = window.setTimeout(() => {
-      setChats((prev) => {
-        const existing = prev.find((c) => c.id === chatId);
-        const first = messages.find((m) => m.role === "user");
-        const chat: Chat = {
-          id: chatId,
-          owner,
-          title: (first?.text || "New chat").slice(0, 60),
-          sessionId: sessionId.current,
-          createdAt: existing?.createdAt ?? Date.now(),
-          updatedAt: Date.now(),
-          messages,
-          logs,
-        };
-        const next = [chat, ...prev.filter((c) => c.id !== chatId)];
-        saveChats(agent.historyKey, next);
-        return next;
-      });
-    }, 400);
+    const stored = loadChats(agent.historyKey);
+    const existing = stored.find((c) => c.id === chatId);
+    const first = messages.find((m) => m.role === "user");
+    const chat: Chat = {
+      id: chatId,
+      owner,
+      sceneKey,
+      title: (first?.text || "New chat").slice(0, 60),
+      sessionId: sessionId.current,
+      createdAt: existing?.createdAt ?? Date.now(),
+      updatedAt: Date.now(),
+      messages,
+      logs,
+    };
+    const next = [chat, ...stored.filter((c) => c.id !== chatId)];
+    saveChats(agent.historyKey, next);
+    setChats(next);
+  };
+
+  useEffect(() => {
+    const id = window.setTimeout(() => saveRef.current(), 400);
     return () => window.clearTimeout(id);
-  }, [messages, logs, owner, chatId, agent]);
+  }, [messages, logs, owner, chatId]);
+
+  // leaving the scene: a reply still running must not draw on the next one
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+      saveRef.current();
+    },
+    [],
+  );
 
   const ownChats = chats
-    .filter((c) => c.owner === owner)
+    .filter((c) => c.owner === owner && isOnScene(c, sceneKey))
     .sort((a, b) => b.updatedAt - a.updatedAt);
 
   const patchLast = (fn: (m: Message) => Message) =>
@@ -908,9 +928,16 @@ export const ClaudePanel = ({
     const sent = files;
     const userId = nextId.current++;
     setFocusId(null);
-    checkpoints.current.set(userId, [
-      ...excalidrawAPI.getSceneElementsIncludingDeleted(),
-    ]);
+    const elements = [...excalidrawAPI.getSceneElementsIncludingDeleted()];
+    const used = new Set(
+      elements.map((el) => !el.isDeleted && el.type === "image" && el.fileId),
+    );
+    saveCheckpoint(chatId, userId, {
+      elements,
+      files: Object.values(excalidrawAPI.getFiles()).filter((file) =>
+        used.has(file.id),
+      ),
+    });
     setInput("");
     setFiles([]);
     setFileError("");
@@ -925,6 +952,7 @@ export const ClaudePanel = ({
         thinking: "",
         tools: [],
         files: fileInfo,
+        checkpoint: true,
       },
       {
         id: nextId.current++,
@@ -1084,7 +1112,6 @@ export const ClaudePanel = ({
   const resetChat = () => {
     stop();
     sessionId.current = undefined;
-    checkpoints.current.clear();
     setFocusId(null);
     setMenuOpen(false);
     setMessages([]);
@@ -1099,7 +1126,6 @@ export const ClaudePanel = ({
 
   const openChat = (chat: Chat) => {
     stop();
-    checkpoints.current.clear();
     stickRef.current = true;
     setFocusId(null);
     setMenuOpen(false);
@@ -1116,35 +1142,37 @@ export const ClaudePanel = ({
     setView("chat");
   };
 
+  const removeChats = (ids: string[]) => {
+    const next = loadChats(agent.historyKey).filter((c) => !ids.includes(c.id));
+    saveChats(agent.historyKey, next);
+    setChats(next);
+    deleteCheckpoints(ids);
+  };
+
   const deleteChat = (id: string) => {
-    setChats((prev) => {
-      const next = prev.filter((c) => c.id !== id);
-      saveChats(agent.historyKey, next);
-      return next;
-    });
+    removeChats([id]);
     if (id === chatId) {
       resetChat();
     }
   };
 
   const clearChats = () => {
-    if (!window.confirm("Delete all past chats?")) {
+    if (!window.confirm("Delete all past chats of this scene?")) {
       return;
     }
-    setChats((prev) => {
-      const next = prev.filter((c) => c.owner !== owner);
-      saveChats(agent.historyKey, next);
-      return next;
-    });
+    removeChats([...ownChats.map((c) => c.id), chatId]);
     resetChat();
   };
 
   /** puts the canvas back as it was before a prompt (undoable with Ctrl+Z) */
-  const restoreCheckpoint = (messageId: number) => {
-    const snapshot = checkpoints.current.get(messageId);
-    if (!snapshot) {
+  const restoreCheckpoint = async (messageId: number) => {
+    const checkpoint = await loadCheckpoint(chatId, messageId);
+    if (!checkpoint) {
+      window.alert("This checkpoint is no longer saved in this browser.");
       return;
     }
+    const snapshot = checkpoint.elements;
+    excalidrawAPI.addFiles(checkpoint.files);
     const wanted = new Map(snapshot.map((el) => [el.id, el]));
     const current = excalidrawAPI.getSceneElementsIncludingDeleted();
     const seen = new Set<string>();
@@ -1213,7 +1241,7 @@ export const ClaudePanel = ({
   const otherChats = ownChats.filter((c) => c.id !== chatId).slice(0, 5);
   // one circle per prompt of this chat = a checkpoint
   const dots = userMessages.slice(-8);
-  const canRestoreShown = !!shownUser && checkpoints.current.has(shownUser.id);
+  const canRestoreShown = !!shownUser?.checkpoint;
 
   const claudeLine = (() => {
     if (!shownClaude) {
@@ -1365,7 +1393,7 @@ export const ClaudePanel = ({
                   type="button"
                   className={clsx("claude-dot-cp", {
                     active: m.id === shownUser?.id,
-                    saved: checkpoints.current.has(m.id),
+                    saved: m.checkpoint,
                   })}
                   title={oneLine(m.text)}
                   aria-label={`Checkpoint: ${oneLine(m.text)}`}
@@ -1437,14 +1465,14 @@ export const ClaudePanel = ({
                           title={
                             canRestoreShown
                               ? undefined
-                              : "The canvas can't be restored after a reload"
+                              : "No checkpoint was saved for this prompt"
                           }
                           onClick={() => {
                             setMenuOpen(false);
                             shownUser && restoreCheckpoint(shownUser.id);
                           }}
                         >
-                          ↺ Restore canvas to before this
+                          ↺ Restore checkpoint
                         </button>
                         <button
                           type="button"
@@ -1652,7 +1680,10 @@ export const ClaudePanel = ({
                       service is up. Running locally? Start (or, after an
                       update, restart) it in a terminal:
                     </p>
-                    <code>cd claude-bridge && pnpm install --ignore-workspace && pnpm start</code>
+                    <code>
+                      cd claude-bridge && pnpm install --ignore-workspace &&
+                      pnpm start
+                    </code>
                   </div>
                 )}
                 {status?.state === "signin_required" && (
@@ -1720,7 +1751,6 @@ export const ClaudePanel = ({
                   const isLast = i === messages.length - 1;
                   const live = busy && isLast && m.role === "assistant";
                   if (m.role === "user") {
-                    const canRestore = checkpoints.current.has(m.id);
                     return (
                       <div key={m.id} className="claude-msg user">
                         <div className="claude-user-text">
@@ -1731,18 +1761,20 @@ export const ClaudePanel = ({
                             </span>
                           ))}
                         </div>
-                        {canRestore && (
-                          <button
-                            type="button"
-                            className="claude-restore"
-                            disabled={busy}
-                            title="Restore the canvas to how it was before this prompt"
-                            onClick={() => restoreCheckpoint(m.id)}
-                          >
-                            <Icon d={ICON.rewind} />
-                            Restore checkpoint
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          className="claude-restore"
+                          disabled={busy || !m.checkpoint}
+                          title={
+                            m.checkpoint
+                              ? "Restore the canvas to how it was before this prompt"
+                              : "No checkpoint was saved for this prompt"
+                          }
+                          onClick={() => restoreCheckpoint(m.id)}
+                        >
+                          <Icon d={ICON.rewind} />
+                          Restore checkpoint
+                        </button>
                       </div>
                     );
                   }

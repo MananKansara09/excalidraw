@@ -3,6 +3,11 @@ import { useCallback, useState } from "react";
 
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 
+import { useAtomValue } from "../../app-jotai";
+import { activeRoomLinkAtom } from "../../collab/Collab";
+import { getCollaborationLinkData } from "../../data";
+import { cloudSceneAtom } from "../../plus/state";
+
 import { AGENTS } from "./agents";
 import { ClaudePanel } from "./ClaudePanel";
 
@@ -31,6 +36,18 @@ const loadPrefs = (): Prefs => {
   };
 };
 
+/** which scene is open, so each one has its own chats */
+const useSceneKey = () => {
+  const cloudScene = useAtomValue(cloudSceneAtom);
+  const roomLink = useAtomValue(activeRoomLinkAtom);
+  if (cloudScene) {
+    return `cloud:${cloudScene.id}`;
+  }
+  // the room id only: the link also carries the encryption key
+  const room = roomLink ? getCollaborationLinkData(roomLink) : null;
+  return room ? `room:${room.roomId}` : "local";
+};
+
 /**
  * The assistants on the canvas: a plate at the bottom to pick one, and that
  * one's chat. Every chat stays mounted, so switching never cuts off an answer.
@@ -42,6 +59,7 @@ export const AgentHub = ({
   excalidrawAPI: ExcalidrawImperativeAPI;
   theme: "light" | "dark";
 }) => {
+  const sceneKey = useSceneKey();
   const [prefs, setPrefs] = useState(loadPrefs);
   const [busy, setBusy] = useState<Partial<Record<AgentId, boolean>>>({});
   // an assistant isn't contacted until it has been picked once
@@ -76,7 +94,9 @@ export const AgentHub = ({
     <>
       {AGENTS.filter((agent) => visited.includes(agent.id)).map((agent) => (
         <ClaudePanel
-          key={agent.id}
+          // a fresh chat when another scene is opened
+          key={`${agent.id}:${sceneKey}`}
+          sceneKey={sceneKey}
           agent={agent}
           active={agent.id === prefs.agent}
           layout={prefs}

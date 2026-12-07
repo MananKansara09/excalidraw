@@ -1,3 +1,5 @@
+import { deleteCheckpoints } from "./checkpoints";
+
 // Saved chats and the log of what Claude did, kept in this browser.
 
 export type ChatFile = { name: string; size: number };
@@ -27,6 +29,8 @@ export type Message = {
   toolCalls?: ToolCall[];
   files?: ChatFile[];
   error?: boolean;
+  /** a user prompt whose canvas from before it was saved */
+  checkpoint?: boolean;
 };
 
 export type LogBody =
@@ -52,6 +56,8 @@ export type Chat = {
   id: string;
   /** the account the chat belongs to, so shared browsers stay separate */
   owner: string;
+  /** the scene it was held on (older saved chats don't have it) */
+  sceneKey?: string;
   title: string;
   sessionId?: string;
   createdAt: number;
@@ -93,16 +99,17 @@ const shrink = (chat: Chat): Chat => ({
   }),
 });
 
+/** chats saved before they were tied to a scene belong to the local canvas */
+export const isOnScene = (chat: Chat, sceneKey: string) =>
+  (chat.sceneKey ?? "local") === sceneKey;
+
 export const saveChats = (key: string, chats: Chat[]) => {
+  const sorted = [...chats].sort((a, b) => b.updatedAt - a.updatedAt);
+  deleteCheckpoints(sorted.slice(MAX_CHATS).map((chat) => chat.id));
   try {
     localStorage.setItem(
       key,
-      JSON.stringify(
-        [...chats]
-          .sort((a, b) => b.updatedAt - a.updatedAt)
-          .slice(0, MAX_CHATS)
-          .map(shrink),
-      ),
+      JSON.stringify(sorted.slice(0, MAX_CHATS).map(shrink)),
     );
   } catch {
     // storage full or unavailable: chats just won't survive a reload
