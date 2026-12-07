@@ -10,6 +10,8 @@
 !pnpm-workspace.yaml
 !public/
 !packages/
+!plus-server/
+!claude-bridge/
 !scripts/
 !tsconfig.json
 
@@ -18,3 +20,6 @@
 **/build
 **/dist
 **/node_modules
+
+# local Plus server data (database, secret)
+plus-server/data

@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 /// <reference types="vite-plugin-pwa/vanillajs" />
 /// <reference types="vite-plugin-pwa/info" />
 /// <reference types="vite-plugin-svgr/client" />
@@ -35,6 +36,15 @@ interface ImportMetaEnv {
   VITE_APP_PLUS_LP: string;
 
   VITE_APP_PLUS_APP: string;
+
+  // Excalidraw Plus server API (plus-server/); defaults to same-origin /api/v1
+  VITE_APP_PLUS_API: string;
+
+  // Excalidraw Plus server origin the Vite dev server proxies /api and /mcp to
+  VITE_APP_PLUS_SERVER_URL: string;
+
+  // JSON array of RTCIceServer for voice hangouts / screen sharing
+  VITE_APP_PLUS_ICE_SERVERS: string;
 
   VITE_APP_GIT_SHA: string;
 

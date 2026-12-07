@@ -24,6 +24,8 @@ import type {
   AppState,
   BinaryFileData,
   BinaryFiles,
+  CollaboratorActivity,
+  CollaboratorPointer,
   SocketId,
 } from "@excalidraw/excalidraw/types";
 
@@ -33,6 +35,7 @@ import { encodeFilesForUpload } from "./FileManager";
 import { saveFilesToFirebase } from "./firebase";
 
 import type { WS_SUBTYPES } from "../app_constants";
+import type { AppNotification } from "../notifications/types";
 
 const BACKEND_V2_GET = import.meta.env.VITE_APP_BACKEND_V2_GET_URL;
 const BACKEND_V2_POST = import.meta.env.VITE_APP_BACKEND_V2_POST_URL;
@@ -68,10 +71,11 @@ export type SocketUpdateDataSource = {
     type: WS_SUBTYPES.MOUSE_LOCATION;
     payload: {
       socketId: SocketId;
-      pointer: { x: number; y: number; tool: "pointer" | "laser" };
+      pointer: CollaboratorPointer;
       button: "down" | "up";
       selectedElementIds: AppState["selectedElementIds"];
       username: string;
+      activity?: CollaboratorActivity;
     };
   };
   USER_VISIBLE_SCENE_BOUNDS: {
@@ -88,6 +92,12 @@ export type SocketUpdateDataSource = {
       socketId: SocketId;
       userState: UserIdleState;
       username: string;
+    };
+  };
+  NOTIFICATION: {
+    type: WS_SUBTYPES.NOTIFICATION;
+    payload: {
+      notification: AppNotification;
     };
   };
 };

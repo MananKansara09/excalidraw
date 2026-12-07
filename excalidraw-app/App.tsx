@@ -1,7 +1,6 @@
 import {
   Excalidraw,
   LiveCollaborationTrigger,
-  Region,
   TTDDialogTrigger,
   CaptureUpdateAction,
   reconcileElements,
@@ -15,7 +14,10 @@ import { CommandPalette } from "@excalidraw/excalidraw/components/CommandPalette
 import { DEFAULT_CATEGORIES } from "@excalidraw/excalidraw/components/CommandPalette/categories";
 import { ErrorDialog } from "@excalidraw/excalidraw/components/ErrorDialog";
 import { OverwriteConfirmDialog } from "@excalidraw/excalidraw/components/OverwriteConfirm/OverwriteConfirm";
-import { openConfirmModal } from "@excalidraw/excalidraw/components/OverwriteConfirm/OverwriteConfirmState";
+import {
+  closeConfirmModal,
+  openConfirmModal,
+} from "@excalidraw/excalidraw/components/OverwriteConfirm/OverwriteConfirmState";
 import { ShareableLinkDialog } from "@excalidraw/excalidraw/components/ShareableLinkDialog";
 import Trans from "@excalidraw/excalidraw/components/Trans";
 import {
@@ -37,10 +39,8 @@ import { loadFromBlob } from "@excalidraw/excalidraw/data/blob";
 import { t } from "@excalidraw/excalidraw/i18n";
 
 import {
-  GithubIcon,
-  XBrandIcon,
-  DiscordIcon,
   ExcalLogo,
+  eyeIcon,
   usersIcon,
   exportToPlus,
   share,
@@ -84,17 +84,18 @@ import {
   useAtom,
   useAtomValue,
   useAtomWithInitialValue,
+  useSetAtom,
   appJotaiStore,
 } from "./app-jotai";
 import {
   FIREBASE_STORAGE_PREFIXES,
-  isExcalidrawPlusSignedUser,
   STORAGE_KEYS,
   SYNC_BROWSER_TABS_TIMEOUT,
 } from "./app_constants";
 import { APP_ROUTES } from "./app_routes";
 import Collab, {
   collabAPIAtom,
+  followedUserActivityAtom,
   isCollaboratingAtom,
   isOfflineAtom,
   userToFollowAtom,
@@ -102,10 +103,7 @@ import Collab, {
 import { AppFooter } from "./components/AppFooter";
 import { AppMainMenu } from "./components/AppMainMenu";
 import { AppWelcomeScreen } from "./components/AppWelcomeScreen";
-import {
-  ExportToExcalidrawPlus,
-  exportToExcalidrawPlus,
-} from "./components/ExportToExcalidrawPlus";
+import { ExportToExcalidrawPlus } from "./components/ExportToExcalidrawPlus";
 import { TopErrorBoundary } from "./components/TopErrorBoundary";
 
 import {
@@ -147,8 +145,37 @@ import { fontProviders } from "./data/googleFonts";
 
 import "./index.scss";
 
-import { ExcalidrawPlusPromoBanner } from "./components/ExcalidrawPlusPromoBanner";
 import { AppSidebar } from "./components/AppSidebar";
+import { AgentHub } from "./components/ClaudePanel/AgentHub";
+import { plusAPI } from "./plus/api";
+import { goToSignIn } from "./plus/auth";
+import { cloudSession, parseCloudHash } from "./plus/cloud";
+import { DashboardPage } from "./plus/dashboard/DashboardPage";
+import { SignInPage } from "./plus/SignInPage";
+import { InstallPrompt } from "./components/InstallPrompt";
+import { PlusRoot, usePlusSession } from "./plus/components/PlusRoot";
+import { PlusTopRight } from "./plus/components/PlusTopRight";
+import { openCloudScene } from "./plus/scenes";
+import { hangout } from "./plus/hangout";
+import {
+  activeCommentIdAtom,
+  cloudFollowedActivityAtom,
+  cloudSceneAtom,
+  cloudUserToFollowAtom,
+  pendingCommentFocusAtom,
+  plusDialogAtom,
+  plusUserAtom,
+  presentationAtom,
+} from "./plus/state";
+import "./plus/plus.scss";
+import {
+  notificationCenterOpenAtom,
+  notificationEngine,
+  type AppNotification,
+} from "./notifications";
+import { CanvasMentionAutocomplete } from "./notifications/components/CanvasMentionAutocomplete";
+import { NotificationBell } from "./notifications/components/NotificationBell";
+import { NotificationToastStack } from "./notifications/components/NotificationToast";
 
 import type { CollabAPI } from "./collab/Collab";
 
@@ -232,6 +259,47 @@ const initializeScene = async (opts: {
   const externalUrlMatch = window.location.hash.match(/^#url=(.*)$/);
 
   const localDataState = importFromLocalStorage();
+
+  // Excalidraw Plus cloud scene (#cloud=<id> or #share=<token>)
+  const cloudHash = parseCloudHash();
+  if (cloudHash) {
+    try {
+      const cloudScene = await cloudSession.load(cloudHash);
+      cloudSession.start(opts.excalidrawAPI, cloudScene, cloudHash);
+      notificationEngine.seedCanvasElements(cloudScene.elements);
+      return {
+        scene: cloudSession.toInitialData(cloudScene, localDataState?.appState),
+        isExternalScene: false,
+      };
+    } catch (error: any) {
+      cloudSession.stop();
+      if (error?.status === 401 && cloudHash.sceneId) {
+        // private scene: sign in, then come back to it
+        goToSignIn("signin", "scene");
+      } else {
+        window.history.replaceState({}, APP_NAME, window.location.origin);
+      }
+      return {
+        scene: {
+          elements: restoreElements(localDataState?.elements, null, {
+            repairBindings: true,
+            deleteInvisibleElements: true,
+          }),
+          appState: {
+            ...restoreAppState(localDataState?.appState, null),
+            errorMessage:
+              error?.status === 401
+                ? null
+                : `Couldn't open the cloud scene: ${error?.message}`,
+          },
+        },
+        isExternalScene: false,
+      };
+    }
+  } else if (cloudSession.isActive()) {
+    // navigated back to the local canvas
+    cloudSession.stop();
+  }
 
   let scene: Omit<
     RestoredDataState,
@@ -407,19 +475,43 @@ const ExcalidrawWrapper = () => {
   }, []);
 
   const [, setShareDialogState] = useAtom(shareDialogStateAtom);
+  const [, setNotificationCenterOpen] = useAtom(notificationCenterOpenAtom);
   const [collabAPI] = useAtom(collabAPIAtom);
+
+  usePlusSession();
+  const cloudScene = useAtomValue(cloudSceneAtom);
+  const plusUser = useAtomValue(plusUserAtom);
+  const setPlusDialog = useSetAtom(plusDialogAtom);
+  const setPendingCommentFocus = useSetAtom(pendingCommentFocusAtom);
+  const setActiveCommentId = useSetAtom(activeCommentIdAtom);
+  const setPresentation = useSetAtom(presentationAtom);
+  const pendingMentionFocusRef = useRef<{
+    elementId: string;
+    containerId?: string | null;
+  } | null>(null);
+  const handleSelectNotificationRef = useRef<
+    ((notification: AppNotification) => void) | null
+  >(null);
   const [isCollaborating] = useAtomWithInitialValue(isCollaboratingAtom, () => {
     return isCollaborationLink(window.location.href);
   });
   const collabError = useAtomValue(collabErrorIndicatorAtom);
   const userToFollow = useAtomValue(userToFollowAtom);
+  const followedUserActivity = useAtomValue(followedUserActivityAtom);
+  const cloudUserToFollow = useAtomValue(cloudUserToFollowAtom);
+  const cloudFollowedActivity = useAtomValue(cloudFollowedActivityAtom);
+  const activeUserToFollow = cloudScene ? cloudUserToFollow : userToFollow;
+  const activeFollowedActivity = cloudScene
+    ? cloudFollowedActivity
+    : followedUserActivity;
 
   const viewportStatusFrame = useMemo(
     () =>
-      userToFollow
+      activeUserToFollow
         ? {
             border: "var(--color-primary-hover)",
             label: {
+              icon: eyeIcon,
               label: (
                 <>
                   Following{" "}
@@ -431,17 +523,31 @@ const ExcalidrawWrapper = () => {
                       textOverflow: "ellipsis",
                       maxWidth: 100,
                     }}
-                    title={userToFollow.username}
+                    title={activeUserToFollow.username}
                   >
-                    {userToFollow.username}
+                    {activeUserToFollow.username}
                   </span>
+                  {activeFollowedActivity && (
+                    <span
+                      style={{
+                        opacity: 0.85,
+                        fontSize: "0.7rem",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      • {activeFollowedActivity}
+                    </span>
+                  )}
                 </>
               ),
-              onClose: () => collabAPI?.setUserToFollow(null),
+              onClose: () =>
+                cloudScene
+                  ? cloudSession.setUserToFollow(null)
+                  : collabAPI?.setUserToFollow(null),
             },
           }
         : null,
-    [userToFollow, collabAPI],
+    [activeUserToFollow, activeFollowedActivity, cloudScene, collabAPI],
   );
 
   useHandleLibrary({
@@ -479,6 +585,14 @@ const ExcalidrawWrapper = () => {
   const loadImages = useCallback(
     (data: ResolutionType<typeof initializeScene>, isInitialLoad = false) => {
       if (!data.scene || !excalidrawAPI) {
+        return;
+      }
+
+      if (cloudSession.isActive()) {
+        // initial load passes files via initialData; hash changes don't
+        if (!isInitialLoad && data.scene.files) {
+          excalidrawAPI.addFiles(Object.values(data.scene.files));
+        }
         return;
       }
 
@@ -559,12 +673,26 @@ const ExcalidrawWrapper = () => {
   );
 
   useEffect(() => {
+    void notificationEngine.init();
+    notificationEngine.setNativeActivationHandler((activated) => {
+      void handleSelectNotificationRef.current?.(activated);
+    });
+    return () => {
+      notificationEngine.setNativeActivationHandler(null);
+      notificationEngine.destroy();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!excalidrawAPI || (!isCollabDisabled && !collabAPI)) {
       return;
     }
 
     initializeScene({ collabAPI, excalidrawAPI }).then(async (data) => {
       loadImages(data, /* isInitialLoad */ true);
+      if (data.scene?.elements) {
+        notificationEngine.seedCanvasElements(data.scene.elements);
+      }
       initialStatePromiseRef.current.promise.resolve(data.scene);
     });
 
@@ -601,6 +729,8 @@ const ExcalidrawWrapper = () => {
       }
       if (
         !document.hidden &&
+        // a cloud scene syncs with the server, not with other tabs' local data
+        !cloudSession.isActive() &&
         ((collabAPI && !collabAPI.isCollaborating()) || isCollabDisabled)
       ) {
         // don't sync if local state is newer or identical to browser state
@@ -626,7 +756,9 @@ const ExcalidrawWrapper = () => {
               });
             }
           });
-          collabAPI?.setUsername(username || "");
+          if (!collabAPI?.getUsername()) {
+            collabAPI?.setUsername(username || "");
+          }
         }
 
         if (isBrowserStorageStateNewer(STORAGE_KEYS.VERSION_FILES)) {
@@ -727,6 +859,54 @@ const ExcalidrawWrapper = () => {
   ) => {
     if (collabAPI?.isCollaborating()) {
       collabAPI.syncElements(elements);
+    }
+
+    // pushes this user's edits to the cloud scene's other collaborators
+    cloudSession.onLocalChange(elements, appState);
+
+    void notificationEngine
+      .processCanvasElements(elements, {
+        editingElementId: appState.editingTextElement?.id ?? null,
+        roomId: collabAPI?.getRoomId() ?? null,
+        roomLink: collabAPI?.getActiveRoomLink() ?? null,
+      })
+      .then((emitted) => {
+        if (cloudScene?.id && emitted.length > 0) {
+          void plusAPI
+            .syncCanvasMentions(cloudScene.id, {
+              mentions: emitted.map((item) => ({
+                elementId: item.payload.elementId,
+                textSnippet: item.payload.textSnippet,
+                recipientNameOrHandle: item.recipientHandle || "",
+                x: item.payload.x,
+                y: item.payload.y,
+              })),
+            })
+            .catch(() => {});
+        }
+      });
+
+    if (pendingMentionFocusRef.current && excalidrawAPI) {
+      const targetInfo = pendingMentionFocusRef.current;
+      const found =
+        elements.find(
+          (el) => !el.isDeleted && el.id === targetInfo.elementId,
+        ) ||
+        (targetInfo.containerId
+          ? elements.find(
+              (el) => !el.isDeleted && el.id === targetInfo.containerId,
+            )
+          : undefined);
+      if (found) {
+        pendingMentionFocusRef.current = null;
+        excalidrawAPI.setViewport({
+          target: found,
+          fit: "scale-down",
+          animation: true,
+          offsets: { ui: true },
+        });
+        excalidrawAPI.selection.select([found]);
+      }
     }
 
     // this check is redundant, but since this is a hot path, it's best
@@ -846,6 +1026,161 @@ const ExcalidrawWrapper = () => {
     [setShareDialogState],
   );
 
+  const focusCanvasElement = useCallback(
+    (elementId: string, containerId?: string | null) => {
+      if (!excalidrawAPI) {
+        return false;
+      }
+      const elements = excalidrawAPI.getSceneElements();
+      const target =
+        elements.find((el) => el.id === elementId) ||
+        (containerId
+          ? elements.find((el) => el.id === containerId)
+          : undefined);
+
+      if (!target) {
+        return false;
+      }
+
+      excalidrawAPI.setViewport({
+        target,
+        fit: "scale-down",
+        animation: true,
+        offsets: { ui: true },
+      });
+      excalidrawAPI.selection.select([target]);
+      return true;
+    },
+    [excalidrawAPI],
+  );
+
+  const joinSharedRoomLink = useCallback(
+    async (roomLink: string) => {
+      if (!collabAPI || !excalidrawAPI) {
+        return;
+      }
+      const linkData = getCollaborationLinkData(roomLink);
+      if (!linkData) {
+        return;
+      }
+      if (collabAPI.getRoomId() === linkData.roomId) {
+        excalidrawAPI.setToast({
+          message: "Already viewing this shared canvas.",
+          duration: 3000,
+          closable: true,
+        });
+        return;
+      }
+      if (collabAPI.isCollaborating()) {
+        collabAPI.stopCollaboration(false);
+      }
+      window.history.pushState({}, APP_NAME, roomLink);
+      const scene = await collabAPI.startCollaboration(linkData);
+      if (scene?.elements) {
+        notificationEngine.seedCanvasElements(scene.elements);
+        excalidrawAPI.updateScene({
+          elements: restoreElements(scene.elements, null, {
+            repairBindings: true,
+          }),
+          captureUpdate: CaptureUpdateAction.NEVER,
+        });
+      }
+    },
+    [collabAPI, excalidrawAPI],
+  );
+
+  const handleSelectNotification = useCallback(
+    async (notification: AppNotification) => {
+      if (notification.type === "share_invite") {
+        await joinSharedRoomLink(notification.payload.roomLink);
+        return;
+      }
+
+      if (
+        notification.type === "scene_share" ||
+        notification.type === "scene_assigned"
+      ) {
+        if (notification.payload.sceneId) {
+          openCloudScene(notification.payload.sceneId);
+        }
+        return;
+      }
+
+      if (notification.type === "team_added") {
+        if (notification.payload.teamId) {
+          window.location.assign(
+            `${APP_ROUTES.dashboard}?team=${encodeURIComponent(
+              notification.payload.teamId,
+            )}`,
+          );
+        }
+        return;
+      }
+
+      if (
+        notification.type === "comment_mention" ||
+        notification.type === "comment_reply"
+      ) {
+        const { sceneId, commentId } = notification.payload;
+        if (!sceneId) {
+          return;
+        }
+        if (cloudScene?.id === sceneId) {
+          setActiveCommentId(commentId);
+          excalidrawAPI?.toggleSidebar({
+            name: "default",
+            tab: "comments",
+            force: true,
+          });
+        } else {
+          setPendingCommentFocus({ sceneId, commentId });
+          openCloudScene(sceneId);
+        }
+        return;
+      }
+
+      if (notification.type === "canvas_mention") {
+        const { elementId, containerId, roomId, roomLink, sceneId } =
+          notification.payload;
+        const activeRoomId = collabAPI?.getRoomId() ?? null;
+
+        if (sceneId && cloudScene?.id !== sceneId) {
+          pendingMentionFocusRef.current = { elementId, containerId };
+          openCloudScene(sceneId);
+          return;
+        }
+
+        if (roomId && roomLink && roomId !== activeRoomId) {
+          pendingMentionFocusRef.current = { elementId, containerId };
+          await joinSharedRoomLink(roomLink);
+          if (focusCanvasElement(elementId, containerId)) {
+            pendingMentionFocusRef.current = null;
+          }
+          return;
+        }
+
+        if (!focusCanvasElement(elementId, containerId)) {
+          excalidrawAPI?.setToast({
+            message: "Mentioned element is no longer on this canvas.",
+            duration: 3000,
+            closable: true,
+          });
+        }
+      }
+    },
+    [
+      cloudScene?.id,
+      collabAPI,
+      excalidrawAPI,
+      focusCanvasElement,
+      joinSharedRoomLink,
+      setActiveCommentId,
+      setPendingCommentFocus,
+    ],
+  );
+
+  handleSelectNotificationRef.current = handleSelectNotification;
+
   // ---------------------------------------------------------------------------
   // onExport — intercepts file save to wait for pending image loads
   // ---------------------------------------------------------------------------
@@ -915,85 +1250,129 @@ const ExcalidrawWrapper = () => {
     );
   }
 
-  const ExcalidrawPlusCommand = {
-    label: "Excalidraw+",
-    category: DEFAULT_CATEGORIES.links,
-    predicate: true,
-    icon: <div style={{ width: 14 }}>{ExcalLogo}</div>,
-    keywords: ["plus", "cloud", "server"],
-    perform: () => {
-      window.open(
-        `${
-          import.meta.env.VITE_APP_PLUS_LP
-        }/plus?utm_source=excalidraw&utm_medium=app&utm_content=command_palette`,
-        "_blank",
-      );
+  const plusIcon = <div style={{ width: 14 }}>{ExcalLogo}</div>;
+  const plusCommands = [
+    {
+      label: plusUser ? "Open workspace" : "Sign in",
+      category: DEFAULT_CATEGORIES.app,
+      predicate: true,
+      icon: plusIcon,
+      keywords: [
+        "plus",
+        "cloud",
+        "scenes",
+        "folders",
+        "teams",
+        "workspace",
+        "signin",
+        "login",
+        "signup",
+      ],
+      perform: () =>
+        plusUser ? setPlusDialog({ name: "workspace" }) : goToSignIn(),
     },
-  };
-  const ExcalidrawPlusAppCommand = {
-    label: "Sign up",
-    category: DEFAULT_CATEGORIES.links,
-    predicate: true,
-    icon: <div style={{ width: 14 }}>{ExcalLogo}</div>,
-    keywords: [
-      "excalidraw",
-      "plus",
-      "cloud",
-      "server",
-      "signin",
-      "login",
-      "signup",
-    ],
-    perform: () => {
-      window.open(
-        `${
-          import.meta.env.VITE_APP_PLUS_APP
-        }?utm_source=excalidraw&utm_medium=app&utm_content=command_palette`,
-        "_blank",
-      );
+    {
+      label: "Save to workspace",
+      category: DEFAULT_CATEGORIES.app,
+      predicate: () => !!plusUser && !cloudScene,
+      icon: plusIcon,
+      keywords: ["cloud", "save", "upload", "backup", "plus"],
+      perform: () => setPlusDialog({ name: "save-to-cloud" }),
     },
-  };
+    {
+      label: "Share cloud scene",
+      category: DEFAULT_CATEGORIES.app,
+      predicate: () => !!cloudScene && !cloudScene.embed,
+      icon: share,
+      keywords: ["share", "access", "permissions", "link", "embed", "readonly"],
+      perform: () => setPlusDialog({ name: "share" }),
+    },
+    {
+      label: "Close cloud scene (back to local canvas)",
+      category: DEFAULT_CATEGORIES.app,
+      predicate: () => !!cloudScene,
+      keywords: ["local", "close", "leave"],
+      perform: () => {
+        window.location.hash = "";
+      },
+    },
+    {
+      label: "Start presentation",
+      category: DEFAULT_CATEGORIES.app,
+      predicate: () =>
+        !!excalidrawAPI
+          ?.getSceneElements()
+          .some((element) => element.type === "frame"),
+      keywords: ["present", "slides", "slideshow", "frames"],
+      perform: () => setPresentation({ active: true, index: 0 }),
+    },
+    {
+      label: "Export frames to PDF / PowerPoint",
+      category: DEFAULT_CATEGORIES.export,
+      predicate: true,
+      keywords: ["pdf", "pptx", "powerpoint", "slides", "frames", "export"],
+      perform: () => setPlusDialog({ name: "export-frames" }),
+    },
+    {
+      label: "Join voice hangout",
+      category: DEFAULT_CATEGORIES.app,
+      predicate: () => !!cloudScene && !cloudScene.embed && !hangout.isJoined(),
+      keywords: ["voice", "call", "audio", "hangout", "screen", "share"],
+      perform: () => hangout.join(),
+    },
+    {
+      label: "Account & API keys",
+      category: DEFAULT_CATEGORIES.app,
+      predicate: () => !!plusUser,
+      keywords: ["account", "api", "key", "mcp", "ai", "profile", "logout"],
+      perform: () => setPlusDialog({ name: "account" }),
+    },
+  ];
 
   return (
     <div
       style={{ height: "100%" }}
       className={clsx("excalidraw-app", {
         "is-collaborating": isCollaborating,
+        "is-cloud-scene": !!cloudScene,
+        "is-embed": !!cloudScene?.embed,
       })}
     >
       <Excalidraw
+        viewModeEnabled={cloudScene?.role === "viewer" ? true : undefined}
+        zenModeEnabled={cloudScene?.embed ? true : undefined}
         fontProviders={fontProviders}
         viewportStatusFrame={viewportStatusFrame}
-        userToFollow={userToFollow}
+        userToFollow={activeUserToFollow}
+        onUserFollow={
+          cloudScene
+            ? (payload) =>
+                cloudSession.setUserToFollow(
+                  payload.action === "FOLLOW" ? payload.userToFollow : null,
+                )
+            : undefined
+        }
         onChange={onChange}
         onExport={onExport}
         initialData={initialStatePromiseRef.current.promise}
         isCollaborating={isCollaborating}
-        onPointerUpdate={collabAPI?.onPointerUpdate}
+        onPointerUpdate={
+          cloudScene ? cloudSession.onPointerUpdate : collabAPI?.onPointerUpdate
+        }
         UIOptions={{
           canvasActions: {
             toggleTheme: true,
             export: {
               onExportToBackend,
               renderCustomUI: excalidrawAPI
-                ? (elements, appState, files) => {
+                ? () => {
                     return (
                       <ExportToExcalidrawPlus
-                        elements={elements}
-                        appState={appState}
-                        files={files}
-                        name={excalidrawAPI.getName()}
-                        onError={(error) => {
-                          excalidrawAPI?.updateScene({
-                            appState: {
-                              errorMessage: error.message,
-                            },
-                          });
-                        }}
-                        onSuccess={() => {
+                        onSelect={() => {
                           excalidrawAPI.updateScene({
                             appState: { openDialog: null },
                           });
+                          setPlusDialog({ name: "save-to-cloud" });
                         }}
                       />
                     );
@@ -1009,6 +1388,39 @@ const ExcalidrawWrapper = () => {
         autoFocus={true}
         theme={editorTheme}
         onThemeChange={setAppTheme}
+        renderTopRightUI={(isMobile) => {
+          if (isMobile || !collabAPI || !isCollabAvailable || cloudScene) {
+            // cloud scenes sync through the Plus server, not live rooms
+            return isMobile ? (
+              <PlusTopRight />
+            ) : (
+              <div className="excalidraw-ui-top-right">
+                <PlusTopRight />
+                <NotificationBell
+                  onSelectNotification={handleSelectNotification}
+                />
+              </div>
+            );
+          }
+
+          return (
+            <div className="excalidraw-ui-top-right">
+              <PlusTopRight />
+
+              {collabError.message && <CollabError collabError={collabError} />}
+              <NotificationBell
+                onSelectNotification={handleSelectNotification}
+              />
+              <LiveCollaborationTrigger
+                isCollaborating={isCollaborating}
+                onSelect={() =>
+                  setShareDialogState({ isOpen: true, type: "share" })
+                }
+                editorInterface={editorInterface}
+              />
+            </div>
+          );
+        }}
         onLinkOpen={(element, event) => {
           if (element.link && isElementLink(element.link)) {
             event.preventDefault();
@@ -1020,36 +1432,6 @@ const ExcalidrawWrapper = () => {
           }
         }}
       >
-        {collabAPI && isCollabAvailable && (
-          <Region area="top-right">
-            {/* not while collaborating (the collaborator list needs the
-                room); first to go once it doesn't fit */}
-            {!isCollaborating && (
-              <Region.Item collapse="hide" priority={1} mobile="hide">
-                <ExcalidrawPlusPromoBanner
-                  isSignedIn={isExcalidrawPlusSignedUser}
-                />
-              </Region.Item>
-            )}
-            {collabError.message && (
-              <Region.Item mobile="hide">
-                <CollabError collabError={collabError} />
-              </Region.Item>
-            )}
-            <Region.Item collapse="render" priority={10} mobile="hide">
-              {({ collapsed }) => (
-                <LiveCollaborationTrigger
-                  isCollaborating={isCollaborating}
-                  onSelect={() =>
-                    setShareDialogState({ isOpen: true, type: "share" })
-                  }
-                  editorInterface={editorInterface}
-                  iconOnly={collapsed}
-                />
-              )}
-            </Region.Item>
-          </Region>
-        )}
         <AppMainMenu
           onCollabDialogOpen={onCollabDialogOpen}
           isCollaborating={isCollaborating}
@@ -1064,17 +1446,14 @@ const ExcalidrawWrapper = () => {
         <OverwriteConfirmDialog>
           <OverwriteConfirmDialog.Actions.ExportToImage />
           <OverwriteConfirmDialog.Actions.SaveToDisk />
-          {excalidrawAPI && (
+          {!cloudScene && (
             <OverwriteConfirmDialog.Action
               title={t("overwriteConfirm.action.excalidrawPlus.title")}
               actionLabel={t("overwriteConfirm.action.excalidrawPlus.button")}
               onClick={() => {
-                exportToExcalidrawPlus(
-                  excalidrawAPI.getSceneElements(),
-                  excalidrawAPI.getAppState(),
-                  excalidrawAPI.getFiles(),
-                  excalidrawAPI.getName(),
-                );
+                // saving replaces the pending load, so dismiss the prompt
+                closeConfirmModal();
+                setPlusDialog({ name: "save-to-cloud" });
               }}
             >
               {t("overwriteConfirm.action.excalidrawPlus.description")}
@@ -1083,6 +1462,7 @@ const ExcalidrawWrapper = () => {
         </OverwriteConfirmDialog>
         <AppFooter onChange={() => excalidrawAPI?.refresh()} />
         {excalidrawAPI && <AIComponents excalidrawAPI={excalidrawAPI} />}
+        {excalidrawAPI && <PlusRoot api={excalidrawAPI} />}
 
         <TTDDialogTrigger />
         {isCollaborating && isOffline && (
@@ -1124,6 +1504,13 @@ const ExcalidrawWrapper = () => {
         />
 
         <AppSidebar />
+        {excalidrawAPI && !cloudScene?.embed && (
+          <AgentHub excalidrawAPI={excalidrawAPI} theme={editorTheme} />
+        )}
+        <NotificationToastStack
+          onSelectNotification={handleSelectNotification}
+        />
+        <CanvasMentionAutocomplete />
 
         {errorMessage && (
           <ErrorDialog onClose={() => setErrorMessage("")}>
@@ -1196,64 +1583,18 @@ const ExcalidrawWrapper = () => {
               },
             },
             {
-              label: "GitHub",
-              icon: GithubIcon,
-              category: DEFAULT_CATEGORIES.links,
+              label: "Notifications",
+              category: DEFAULT_CATEGORIES.app,
               predicate: true,
               keywords: [
-                "issues",
-                "bugs",
-                "requests",
-                "report",
-                "features",
-                "social",
-                "community",
+                "notifications",
+                "alerts",
+                "mentions",
+                "inbox",
+                "share",
               ],
               perform: () => {
-                window.open(
-                  "https://github.com/excalidraw/excalidraw",
-                  "_blank",
-                  "noopener noreferrer",
-                );
-              },
-            },
-            {
-              label: t("labels.followUs"),
-              icon: XBrandIcon,
-              category: DEFAULT_CATEGORIES.links,
-              predicate: true,
-              keywords: ["twitter", "contact", "social", "community"],
-              perform: () => {
-                window.open(
-                  "https://x.com/excalidraw",
-                  "_blank",
-                  "noopener noreferrer",
-                );
-              },
-            },
-            {
-              label: t("labels.discordChat"),
-              category: DEFAULT_CATEGORIES.links,
-              predicate: true,
-              icon: DiscordIcon,
-              keywords: [
-                "chat",
-                "talk",
-                "contact",
-                "bugs",
-                "requests",
-                "report",
-                "feedback",
-                "suggestions",
-                "social",
-                "community",
-              ],
-              perform: () => {
-                window.open(
-                  "https://discord.gg/UexuTaE",
-                  "_blank",
-                  "noopener noreferrer",
-                );
+                setNotificationCenterOpen(true);
               },
             },
             {
@@ -1270,31 +1611,15 @@ const ExcalidrawWrapper = () => {
                 );
               },
             },
-            ...(isExcalidrawPlusSignedUser
-              ? [
-                  {
-                    ...ExcalidrawPlusAppCommand,
-                    label: "Sign in / Go to Excalidraw+",
-                  },
-                ]
-              : [ExcalidrawPlusCommand, ExcalidrawPlusAppCommand]),
+            ...plusCommands,
 
             {
               label: t("overwriteConfirm.action.excalidrawPlus.button"),
               category: DEFAULT_CATEGORIES.export,
               icon: exportToPlus,
-              predicate: true,
+              predicate: () => !cloudScene,
               keywords: ["plus", "export", "save", "backup"],
-              perform: () => {
-                if (excalidrawAPI) {
-                  exportToExcalidrawPlus(
-                    excalidrawAPI.getSceneElements(),
-                    excalidrawAPI.getAppState(),
-                    excalidrawAPI.getFiles(),
-                    excalidrawAPI.getName(),
-                  );
-                }
-              },
+              perform: () => setPlusDialog({ name: "save-to-cloud" }),
             },
             {
               label: t("labels.installPWA"),
@@ -1331,12 +1656,24 @@ const ExcalidrawApp = () => {
   if (isCloudExportWindow) {
     return <ExcalidrawPlusIframeExport />;
   }
+  if (window.location.pathname === APP_ROUTES.signIn) {
+    return (
+      <>
+        <SignInPage />
+        <InstallPrompt />
+      </>
+    );
+  }
+  if (window.location.pathname === APP_ROUTES.dashboard) {
+    return <DashboardPage />;
+  }
 
   return (
     <TopErrorBoundary>
       <Provider store={appJotaiStore}>
         <ExcalidrawAPIProvider>
           <ExcalidrawWrapper />
+          <InstallPrompt />
         </ExcalidrawAPIProvider>
       </Provider>
     </TopErrorBoundary>
