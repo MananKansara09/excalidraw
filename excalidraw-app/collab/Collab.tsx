@@ -280,6 +280,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       unsubOnUserFollow();
       unsubOnScrollChange();
       unsubOnChange();
+      this.broadcastActivityChange.cancel();
       unsubCurrentUser();
     };
 
@@ -480,6 +481,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       appJotaiStore.set(userToFollowAtom, null);
       appJotaiStore.set(followedUserActivityAtom, null);
       this.lastLocalPointer = null;
+      this.broadcastActivityChange.cancel();
       this.collaborators = new Map();
       this.excalidrawAPI.updateScene({
         collaborators: this.collaborators,
