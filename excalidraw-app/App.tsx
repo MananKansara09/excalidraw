@@ -1394,17 +1394,17 @@ const ExcalidrawWrapper = () => {
             return isMobile ? (
               <PlusTopRight />
             ) : (
-              <div className="excalidraw-ui-top-right">
+              <>
                 <PlusTopRight />
                 <NotificationBell
                   onSelectNotification={handleSelectNotification}
                 />
-              </div>
+              </>
             );
           }
 
           return (
-            <div className="excalidraw-ui-top-right">
+            <>
               <PlusTopRight />
 
               {collabError.message && <CollabError collabError={collabError} />}
@@ -1418,7 +1418,7 @@ const ExcalidrawWrapper = () => {
                 }
                 editorInterface={editorInterface}
               />
-            </div>
+            </>
           );
         }}
         onLinkOpen={(element, event) => {
