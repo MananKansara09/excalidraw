@@ -67,11 +67,7 @@ import {
   SYNC_FULL_SCENE_INTERVAL_MS,
   WS_EVENTS,
 } from "../app_constants";
-import {
-  generateCollaborationLinkData,
-  getCollaborationLink,
-  getSyncableElements,
-} from "../data";
+import { generateCollaborationLinkData, getCollaborationLink } from "../data";
 import {
   encodeFilesForUpload,
   FileManager,
@@ -91,14 +87,15 @@ import {
   saveUsernameToLocalStorage,
 } from "../data/localStorage";
 import { resetBrowserStateVersions } from "../data/tabSync";
+import { currentUserAtom, notificationEngine } from "../notifications";
+
+import { getSyncableElements } from "../data/syncable";
 
 import { collabErrorIndicatorAtom } from "./CollabError";
 import Portal from "./Portal";
 
-import type {
-  SocketUpdateDataSource,
-  SyncableExcalidrawElement,
-} from "../data";
+import type { SocketUpdateDataSource } from "../data";
+import type { SyncableExcalidrawElement } from "../data/syncable";
 
 export const collabAPIAtom = atom<CollabAPI | null>(null);
 export const isCollaboratingAtom = atom(false);
@@ -133,6 +130,7 @@ export interface CollabAPI {
   setUsername: CollabInstance["setUsername"];
   getUsername: CollabInstance["getUsername"];
   getActiveRoomLink: CollabInstance["getActiveRoomLink"];
+  getRoomId: () => string | null;
   setCollabError: CollabInstance["setErrorDialog"];
   setUserToFollow: CollabInstance["setUserToFollow"];
 }
@@ -163,7 +161,10 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     this.state = {
       errorMessage: null,
       dialogNotifiedErrors: {},
-      username: importUsernameFromLocalStorage() || "",
+      username:
+        notificationEngine.getCurrentUser().username ||
+        importUsernameFromLocalStorage() ||
+        "",
       activeRoomLink: null,
     };
     this.portal = new Portal(this);
@@ -265,11 +266,22 @@ class Collab extends PureComponent<CollabProps, CollabState> {
         }
       }
     });
+    const unsubCurrentUser = appJotaiStore.sub(currentUserAtom, () => {
+      const nextName = appJotaiStore.get(currentUserAtom).username;
+      if (nextName && nextName !== this.state.username) {
+        this.setState({ username: nextName });
+        const socketId = this.portal.socket?.id as SocketId | undefined;
+        if (socketId && this.collaborators.has(socketId)) {
+          this.updateCollaborator(socketId, { username: nextName });
+        }
+      }
+    });
     this.onUmmount = () => {
       unsubOnUserFollow();
       unsubOnScrollChange();
       unsubOnChange();
       this.broadcastActivityChange.cancel();
+      unsubCurrentUser();
     };
 
     this.onOfflineStatusToggle();
@@ -284,6 +296,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       setUsername: this.setUsername,
       getUsername: this.getUsername,
       getActiveRoomLink: this.getActiveRoomLink,
+      getRoomId: () => this.portal.roomId,
       setCollabError: this.setErrorDialog,
       setUserToFollow: this.setUserToFollow,
     };
@@ -459,6 +472,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   private destroySocketClient = (opts?: { isUnload: boolean }) => {
     this.lastBroadcastedOrReceivedSceneVersion = -1;
     this.portal.close();
+    notificationEngine.setSocketBridge(null);
     this.fileManager.reset();
     this.followedBy = new Set();
     if (!opts?.isUnload) {
@@ -587,6 +601,13 @@ class Collab extends PureComponent<CollabProps, CollabState> {
         roomKey,
       );
 
+      notificationEngine.setSocketBridge({
+        isReady: () => this.portal.isOpen(),
+        broadcastEncrypted: (notification) =>
+          this.portal.broadcastNotification(notification),
+        getSocket: () => this.portal.socket,
+      });
+
       this.portal.socket.once("connect_error", fallbackInitializationHandler);
     } catch (error: any) {
       console.error(error);
@@ -648,6 +669,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
               >(decryptedData.payload.elements);
               const reconciledElements =
                 this._reconcileElements(remoteElements);
+              notificationEngine.seedCanvasElements(reconciledElements);
               this.handleRemoteSceneUpdate(reconciledElements);
               // noop if already resolved via init from firebase
               scenePromise.resolve({
@@ -657,15 +679,20 @@ class Collab extends PureComponent<CollabProps, CollabState> {
             }
             break;
           }
-          case WS_SUBTYPES.UPDATE:
-            this.handleRemoteSceneUpdate(
-              this._reconcileElements(
-                toBrandedType<readonly RemoteExcalidrawElement[]>(
-                  decryptedData.payload.elements,
-                ),
+          case WS_SUBTYPES.UPDATE: {
+            const reconciledElements = this._reconcileElements(
+              toBrandedType<readonly RemoteExcalidrawElement[]>(
+                decryptedData.payload.elements,
               ),
             );
+            void notificationEngine.processCanvasElements(reconciledElements, {
+              isRemote: true,
+              roomId: this.portal.roomId,
+              roomLink: this.state.activeRoomLink,
+            });
+            this.handleRemoteSceneUpdate(reconciledElements);
             break;
+          }
           case WS_SUBTYPES.MOUSE_LOCATION: {
             const { pointer, button, username, selectedElementIds, activity } =
               decryptedData.payload;
@@ -746,6 +773,15 @@ class Collab extends PureComponent<CollabProps, CollabState> {
             break;
           }
 
+          case WS_SUBTYPES.NOTIFICATION: {
+            if (decryptedData.payload?.notification) {
+              notificationEngine.ingestFromSocket(
+                decryptedData.payload.notification,
+              );
+            }
+            break;
+          }
+
           default: {
             assertNever(decryptedData, null);
           }
@@ -820,9 +856,11 @@ class Collab extends PureComponent<CollabProps, CollabState> {
         console.error(error);
       } finally {
         this.portal.socketInitialized = true;
+        notificationEngine.flushSocketOutbox();
       }
     } else {
       this.portal.socketInitialized = true;
+      notificationEngine.flushSocketOutbox();
     }
     return null;
   };
@@ -959,6 +997,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     }
     this.collaborators = collaborators;
     this.excalidrawAPI.updateScene({ collaborators });
+    notificationEngine.syncCollaborators(collaborators);
 
     // unfollow if the followed user left the room
     const userToFollow = appJotaiStore.get(userToFollowAtom);
@@ -982,6 +1021,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     );
     collaborators.set(socketId, user);
     this.collaborators = collaborators;
+    notificationEngine.syncCollaborators(collaborators);
     this.syncFollowedUserActivity();
 
     this.excalidrawAPI.updateScene({
@@ -1165,6 +1205,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   setUsername = (username: string) => {
     this.setState({ username });
     saveUsernameToLocalStorage(username);
+    void notificationEngine.updateCurrentUser(username);
 
     // keep our own collaborator entry in sync
     const socketId = this.portal.socket?.id as SocketId | undefined;

@@ -1,0 +1,1892 @@
+// Claude chat: a one-line bar on the canvas OR a floating side panel (one at a
+// time). Claude's warm neutrals, coral accent and serif greeting, on
+// Excalidraw's floating "islands" and UI font, finished as liquid glass.
+
+$mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+$serif: ui-serif, "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+
+@mixin glass($fill: var(--cl-glass), $blur: 28px) {
+  border: 1px solid var(--cl-rim);
+  background: $fill;
+  backdrop-filter: blur($blur) saturate(180%);
+  -webkit-backdrop-filter: blur($blur) saturate(180%);
+}
+
+@mixin no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.claude-root {
+  --cl-bg: #faf9f5;
+  --cl-surface: rgba(112, 96, 64, 0.08);
+  --cl-raised: rgba(255, 255, 255, 0.72);
+  --cl-border: rgba(61, 52, 36, 0.11);
+  --cl-text: #29261e;
+  --cl-muted: #6f6b61;
+  --cl-accent: #d97757;
+  --cl-accent-strong: #c4613f;
+  --cl-accent-soft: rgba(217, 119, 87, 0.14);
+  --cl-accent-text: #ffffff;
+  --cl-error: #b42318;
+  --cl-error-bg: rgba(217, 45, 32, 0.08);
+  --cl-ok: #2f8f5b;
+  --cl-glass: rgba(250, 249, 245, 0.8);
+  --cl-glass-strong: rgba(255, 255, 255, 0.78);
+  // a hairline that reads on a white canvas, plus a lit top edge
+  --cl-rim: rgba(61, 52, 36, 0.1);
+  --cl-shine: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --cl-shadow: var(
+    --shadow-island,
+    0 0 1px rgba(0, 0, 0, 0.17),
+    0 7px 14px rgba(0, 0, 0, 0.06)
+  );
+  --cl-float: 0 18px 48px rgba(41, 38, 30, 0.14);
+  font-family: var(--ui-font, system-ui, sans-serif);
+  color: var(--cl-text);
+
+  &.theme-dark {
+    --cl-bg: #262624;
+    --cl-surface: rgba(255, 255, 255, 0.07);
+    --cl-raised: rgba(255, 255, 255, 0.05);
+    --cl-border: rgba(255, 255, 255, 0.1);
+    --cl-text: #f5f4ee;
+    --cl-muted: #aba79d;
+    --cl-accent-soft: rgba(217, 119, 87, 0.2);
+    --cl-error: #ff8a80;
+    --cl-error-bg: rgba(255, 99, 88, 0.12);
+    --cl-ok: #6fcf97;
+    --cl-glass: rgba(35, 35, 41, 0.8);
+    --cl-glass-strong: rgba(52, 51, 56, 0.72);
+    --cl-rim: rgba(255, 255, 255, 0.12);
+    --cl-shine: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --cl-float: 0 18px 48px rgba(0, 0, 0, 0.5);
+  }
+
+  .claude-panel:focus,
+  .claude-bar:focus {
+    outline: none;
+  }
+  .claude-panel.dragging:focus,
+  .claude-bar.dragging:focus {
+    outline: 2px dashed var(--cl-accent);
+  }
+
+  // the editor styles bare buttons and fields globally; start ours from zero
+  button {
+    margin: 0;
+    font-family: inherit;
+    cursor: pointer;
+    &:disabled {
+      cursor: default;
+    }
+    &:focus-visible {
+      outline: 2px solid var(--cl-accent);
+      outline-offset: 1px;
+    }
+  }
+  .claude-field.claude-field {
+    box-sizing: border-box;
+    width: auto;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    outline: none;
+    box-shadow: none;
+    font-family: inherit;
+    font-size: 14px;
+    color: var(--cl-text);
+    background: transparent;
+    &::placeholder {
+      color: var(--cl-muted);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    --cl-glass: var(--cl-bg);
+    --cl-glass-strong: var(--cl-bg);
+  }
+}
+
+// Antigravity wears its own blue
+.claude-root.agent-antigravity {
+  --cl-accent: #3186ff;
+  --cl-accent-strong: #1f6fe0;
+  --cl-accent-soft: rgba(49, 134, 255, 0.14);
+}
+
+// Codex wears the indigo of its logo
+.claude-root.agent-codex {
+  --cl-accent: #5b6cff;
+  --cl-accent-strong: #3941ff;
+  --cl-accent-soft: rgba(91, 108, 255, 0.15);
+}
+
+.claude-root[hidden] {
+  display: none;
+}
+
+// the plate: every assistant, the picked one in front ------------------------
+
+.agent-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  // under editor menus, like the bar above it
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  padding: 5px;
+  border-radius: 999px;
+  transform: translateX(-50%);
+  transition: left 0.25s ease;
+  @include glass;
+  box-shadow: var(--cl-shine), var(--cl-shadow), var(--cl-float);
+}
+
+// centred on the canvas left of the side panel
+@media (min-width: 641px) {
+  .agent-dock.beside-panel {
+    // never over the zoom and undo buttons in the corner
+    left: max(300px, calc(50% - 200px));
+    &.wide {
+      left: max(300px, calc((100% - min(620px, max(400px, 52vw))) / 2));
+    }
+  }
+}
+
+.claude-root .agent-chip {
+  --chip: #d97757;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 36px;
+  height: 36px;
+  padding: 0 7px;
+  border: 1px solid var(--cl-rim);
+  border-radius: 999px;
+  background: var(--cl-bg);
+  color: var(--cl-text);
+  font-size: 13px;
+  font-weight: 600;
+  // the others wait behind, tucked under the one in front
+  z-index: 1;
+  opacity: 0.7;
+  transform: scale(0.88);
+  transition: transform 0.2s ease, opacity 0.2s ease;
+  & + .agent-chip {
+    margin-left: -6px;
+  }
+  .claude-logo {
+    color: var(--chip);
+  }
+  &.agent-antigravity {
+    --chip: #3186ff;
+  }
+  &.agent-codex {
+    --chip: #5b6cff;
+  }
+  &:hover {
+    opacity: 1;
+    transform: scale(0.96);
+  }
+  &.front {
+    z-index: 2;
+    opacity: 1;
+    padding: 0 14px 0 10px;
+    border-color: var(--chip);
+    transform: none;
+  }
+  &.open {
+    background: color-mix(in srgb, var(--chip) 16%, var(--cl-bg));
+  }
+  // answering, even while another assistant is in front
+  &.busy::after {
+    content: "";
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--chip);
+    animation: claude-blink 1s ease-in-out infinite;
+  }
+}
+
+// shared bits -----------------------------------------------------------------
+
+.claude-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  color: var(--cl-accent);
+  &.lg {
+    width: 34px;
+    height: 34px;
+    border-radius: 11px;
+    background: var(--cl-glass-strong);
+    box-shadow: var(--cl-shine), var(--cl-shadow);
+  }
+}
+
+.claude-dot {
+  flex: none;
+  font-size: 9px;
+  line-height: 1.9;
+  color: var(--cl-muted);
+}
+
+.claude-spinner {
+  display: inline-block;
+  flex: none;
+  width: 1.1em;
+  text-align: center;
+  color: var(--cl-accent);
+  font-size: 15px;
+  line-height: 1.3;
+}
+
+// moving highlight across "Thinking…" like Claude Code
+.claude-shimmer {
+  background: linear-gradient(
+      100deg,
+      var(--cl-muted) 35%,
+      var(--cl-accent) 50%,
+      var(--cl-muted) 65%
+    )
+    0 0 / 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: claude-shimmer 1.8s linear infinite;
+}
+@keyframes claude-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+@keyframes claude-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes claude-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+@keyframes claude-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes claude-blink {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.claude-root .claude-icon-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  color: var(--cl-muted);
+  background: transparent;
+  &:hover {
+    color: var(--cl-text);
+    background: var(--cl-surface);
+  }
+}
+
+.claude-root .claude-send {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 11px;
+  color: var(--cl-accent-text);
+  background: var(--cl-accent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  transition: transform 0.12s, opacity 0.12s, background 0.12s;
+  &:hover:not(:disabled) {
+    background: var(--cl-accent-strong);
+    transform: translateY(-1px);
+  }
+  &:disabled {
+    opacity: 0.4;
+  }
+  &.stop {
+    color: var(--cl-bg);
+    background: var(--cl-text);
+  }
+}
+
+// corner icon -----------------------------------------------------------------
+
+// one-line bar on the canvas --------------------------------------------------
+
+.claude-bar {
+  position: absolute;
+  left: 50%;
+  // above the assistants' plate
+  bottom: 76px;
+  // ties with the editor's UI layer, which paints later, so the main menu and
+  // other editor popups open over the bar
+  z-index: 4;
+  width: min(560px, calc(100% - 200px));
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  // that layer also holds the welcome screen, which must not bleed through the
+  // bar's own open model menu
+  &:has(.claude-model-menu) {
+    z-index: 5;
+  }
+  &.dragging {
+    outline: 2px dashed var(--cl-accent);
+    outline-offset: 6px;
+    border-radius: 18px;
+  }
+}
+
+// an empty board's welcome screen makes room for the open bar, as far as the
+// window's height allows without running into the toolbar
+.excalidraw:has(.claude-root:not([hidden]) .claude-bar) .welcome-screen-center {
+  bottom: clamp(1rem, calc(100% - 660px), 160px);
+}
+
+.claude-root .claude-bar-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 14px;
+  border-radius: 16px;
+  @include glass;
+  box-shadow: var(--cl-shine), var(--cl-shadow);
+  animation: claude-rise 0.2s ease;
+}
+
+.claude-root .claude-bar-setup {
+  font-size: 13px;
+  text-align: left;
+  color: var(--cl-muted);
+  &:hover {
+    border-color: var(--cl-accent);
+    color: var(--cl-text);
+  }
+}
+
+.claude-bar-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  &.user {
+    color: var(--cl-muted);
+  }
+  &.error .claude-bar-text {
+    color: var(--cl-error);
+  }
+  .claude-dot {
+    line-height: 1.5;
+    color: var(--cl-accent);
+  }
+}
+.claude-bar-prompt {
+  flex: none;
+  font-family: $mono;
+  color: var(--cl-accent);
+}
+// the single-line guarantee
+.claude-bar-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.claude-bar-input {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 6px 6px 6px 12px;
+  border-radius: 18px;
+  @include glass;
+  box-shadow: var(--cl-shine), var(--cl-shadow), var(--cl-float);
+  transition: border-color 0.15s, box-shadow 0.15s;
+  &:focus-within {
+    border-color: var(--cl-accent);
+    box-shadow: var(--cl-shine), var(--cl-float),
+      0 0 0 3px var(--cl-accent-soft);
+  }
+  .claude-avatar {
+    margin-right: 4px;
+  }
+  .claude-field.claude-field {
+    flex: 1;
+    min-width: 0;
+    height: 32px;
+    padding: 0;
+  }
+}
+
+// floating side panel ---------------------------------------------------------
+
+.claude-panel {
+  position: absolute;
+  z-index: 5;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  width: min(400px, calc(100% - 24px));
+  border-radius: 22px;
+  color: var(--cl-text);
+  @include glass;
+  box-shadow: var(--cl-shine), var(--cl-shadow), var(--cl-float);
+  animation: claude-slide-in 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: width 0.25s ease;
+  // a faint coral bloom behind the header, for the glass to catch
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 160px;
+    background: radial-gradient(
+      120% 100% at 0% 0%,
+      var(--cl-accent-soft),
+      transparent 70%
+    );
+    pointer-events: none;
+  }
+  > * {
+    position: relative;
+  }
+  &.wide {
+    width: min(620px, calc(100% - 24px), max(400px, 52vw));
+  }
+  &.dragging {
+    outline: 2px dashed var(--cl-accent);
+    outline-offset: -6px;
+  }
+}
+
+@keyframes claude-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(32px);
+  }
+}
+
+.claude-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 10px 10px 14px;
+
+  .claude-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    > div {
+      min-width: 0;
+    }
+    strong {
+      display: block;
+      font-family: $serif;
+      font-size: 16px;
+      font-weight: 600;
+      line-height: 1.2;
+    }
+  }
+  .claude-status {
+    display: block;
+    overflow: hidden;
+    font-size: 11.5px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--cl-muted);
+    &::before {
+      content: "";
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      margin-right: 5px;
+      border-radius: 50%;
+      background: #e0a030;
+    }
+    &.up::before {
+      background: #3fa66b;
+    }
+    &.down::before {
+      background: #d92d20;
+    }
+  }
+}
+
+.claude-actions {
+  display: flex;
+  flex: none;
+  gap: 1px;
+  button {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 0;
+    border-radius: 9px;
+    color: var(--cl-muted);
+    background: transparent;
+    &:hover:not(:disabled) {
+      color: var(--cl-text);
+      background: var(--cl-surface);
+    }
+    &:disabled {
+      opacity: 0.35;
+    }
+  }
+}
+
+// segmented control
+.claude-tabs {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  margin: 0 12px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--cl-surface);
+  button {
+    flex: 1;
+    min-width: 0;
+    padding: 5px 0;
+    border: 0;
+    border-radius: 9px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--cl-muted);
+    background: transparent;
+    transition: background 0.15s, color 0.15s;
+    &:hover {
+      color: var(--cl-text);
+    }
+    &.active {
+      color: var(--cl-text);
+      font-weight: 700;
+      background: var(--cl-glass-strong);
+      box-shadow: var(--cl-shine), var(--cl-shadow);
+    }
+  }
+}
+.claude-tab-count {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--cl-accent-strong);
+  background: var(--cl-accent-soft);
+}
+
+// the only region that scrolls: no scrollbar, edges fade instead
+.claude-messages {
+  container-type: size;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  user-select: text;
+  mask-image: linear-gradient(
+    transparent,
+    #000 16px,
+    #000 calc(100% - 16px),
+    transparent
+  );
+  @include no-scrollbar;
+  > * {
+    flex-shrink: 0;
+    min-width: 0;
+  }
+}
+
+// messages ----------------------------------------------------------------------
+
+.claude-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: claude-rise 0.2s ease;
+  font-size: 14px;
+  line-height: 1.6;
+
+  &.user {
+    align-items: flex-end;
+    gap: 4px;
+    .claude-user-text {
+      box-sizing: border-box;
+      max-width: 88%;
+      padding: 9px 14px;
+      border: 1px solid var(--cl-border);
+      border-radius: 18px 18px 5px 18px;
+      background: var(--cl-surface);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .claude-file-chip {
+      margin-left: 6px;
+    }
+  }
+  &.error .claude-reply-text {
+    padding: 10px 12px;
+    border-radius: 12px;
+    color: var(--cl-error);
+    background: var(--cl-error-bg);
+  }
+  .claude-reply-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+.claude-root .claude-restore {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 7px;
+  font-size: 11.5px;
+  color: var(--cl-muted);
+  background: none;
+  opacity: 0.75;
+  svg {
+    width: 12px;
+    height: 12px;
+  }
+  &:hover:not(:disabled) {
+    color: var(--cl-accent-strong);
+    background: var(--cl-accent-soft);
+    opacity: 1;
+  }
+  &:disabled {
+    opacity: 0.35;
+  }
+}
+
+.claude-msg-actions {
+  display: flex;
+  gap: 2px;
+  margin: -4px 0 0 -6px;
+  button {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    color: var(--cl-muted);
+    background: none;
+    svg {
+      width: 14px;
+      height: 14px;
+    }
+    &:hover {
+      color: var(--cl-text);
+      background: var(--cl-surface);
+    }
+  }
+}
+
+.claude-working {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--cl-muted);
+}
+
+.claude-thinking {
+  font-size: 13px;
+  color: var(--cl-muted);
+  .claude-thinking-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0;
+    border: 0;
+    font-size: inherit;
+    color: inherit;
+    background: none;
+    &:hover {
+      color: var(--cl-text);
+    }
+  }
+  .claude-thinking-body {
+    max-height: 180px;
+    margin: 6px 0 0 8px;
+    padding-left: 12px;
+    overflow-y: auto;
+    border-left: 2px solid var(--cl-border);
+    font-style: italic;
+    overflow-wrap: anywhere;
+    animation: claude-rise 0.15s ease;
+    @include no-scrollbar;
+  }
+}
+.claude-caret {
+  display: inline-block;
+  transition: transform 0.15s;
+  &.open {
+    transform: rotate(90deg);
+  }
+}
+
+// activity: what Claude is doing on the canvas ----------------------------------
+
+.claude-activity {
+  overflow: hidden;
+  border: 1px solid var(--cl-border);
+  border-radius: 14px;
+  background: var(--cl-raised);
+  box-shadow: var(--cl-shine);
+  .claude-activity-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 9px 12px;
+    border: 0;
+    font-size: 13px;
+    font-weight: 700;
+    text-align: left;
+    color: var(--cl-text);
+    background: none;
+  }
+  .claude-activity-total {
+    margin-left: auto;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--cl-accent-strong);
+    background: var(--cl-accent-soft);
+  }
+  .claude-caret {
+    color: var(--cl-muted);
+  }
+  .claude-activity-total + .claude-caret {
+    margin-left: 0;
+  }
+  span:first-child + .claude-caret {
+    margin-left: auto;
+  }
+}
+.claude-timeline {
+  margin: 0;
+  padding: 2px 12px 8px;
+  border-top: 1px solid var(--cl-border);
+  list-style: none;
+}
+.claude-step {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  padding: 5px 0;
+  font-size: 12.5px;
+  color: var(--cl-muted);
+  animation: claude-rise 0.2s ease;
+  // the rail joining one step to the next
+  &:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    top: calc(50% + 10px);
+    bottom: calc(-50% + 10px);
+    left: 8px;
+    width: 1px;
+    background: var(--cl-border);
+  }
+  .claude-step-node {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--cl-ok);
+    background: color-mix(in srgb, var(--cl-ok) 15%, transparent);
+  }
+  &.running .claude-step-node {
+    background: var(--cl-accent-soft);
+  }
+  &.error {
+    .claude-step-node {
+      color: var(--cl-error);
+      background: var(--cl-error-bg);
+    }
+    .claude-step-label {
+      color: var(--cl-error);
+    }
+  }
+  .claude-step-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-weight: 600;
+    color: var(--cl-text);
+    &.claude-shimmer {
+      color: transparent;
+    }
+  }
+  .claude-step-chip,
+  .claude-step-time {
+    flex: none;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+// empty state, sign-in and offline ------------------------------------------------
+
+.claude-empty,
+.claude-connect {
+  box-sizing: border-box;
+  width: 100%;
+  margin: auto;
+  text-align: center;
+  animation: claude-rise 0.3s ease;
+  > .claude-logo {
+    color: var(--cl-accent);
+  }
+  h3 {
+    margin: 12px 0 4px;
+    font-family: $serif;
+    font-size: 24px;
+    font-weight: 500;
+    line-height: 1.25;
+    color: var(--cl-text);
+  }
+  p {
+    margin: 0 0 18px;
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: var(--cl-muted);
+  }
+}
+.claude-empty {
+  max-width: 460px;
+}
+.claude-connect {
+  max-width: 360px;
+  padding: 24px 20px;
+  border: 1px solid var(--cl-border);
+  border-radius: 20px;
+  background: linear-gradient(var(--cl-accent-soft), transparent 55%),
+    var(--cl-raised);
+  box-shadow: var(--cl-shine), var(--cl-shadow);
+}
+
+.claude-suggestions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  button {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: 2px;
+    padding: 12px;
+    border: 1px solid var(--cl-border);
+    border-radius: 14px;
+    text-align: left;
+    color: var(--cl-text);
+    background: var(--cl-raised);
+    box-shadow: var(--cl-shine);
+    transition: border-color 0.15s, transform 0.15s, box-shadow 0.15s;
+    svg {
+      width: 20px;
+      height: 20px;
+      margin-bottom: 6px;
+      color: var(--cl-accent);
+    }
+    strong {
+      font-size: 13px;
+    }
+    small {
+      max-width: 100%;
+      overflow: hidden;
+      font-size: 11.5px;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      color: var(--cl-muted);
+    }
+    &:hover:not(:disabled) {
+      border-color: var(--cl-accent);
+      box-shadow: var(--cl-shine), var(--cl-shadow);
+      transform: translateY(-2px);
+    }
+  }
+}
+
+// shorter windows shrink the empty state instead of scrolling it
+@container (max-height: 480px) {
+  .claude-empty > .claude-logo,
+  .claude-connect > .claude-logo {
+    width: 26px !important;
+    height: 26px !important;
+  }
+  .claude-empty h3,
+  .claude-connect h3 {
+    margin-top: 6px;
+    font-size: 20px;
+  }
+  .claude-empty p,
+  .claude-connect p {
+    margin-bottom: 10px;
+  }
+  .claude-suggestions {
+    gap: 6px;
+  }
+  .claude-suggestions button {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    padding: 9px 10px;
+    svg {
+      width: 16px;
+      height: 16px;
+      margin: 0;
+    }
+    small {
+      display: none;
+    }
+  }
+  .claude-connect {
+    padding: 14px 16px;
+  }
+}
+@container (max-height: 270px) {
+  .claude-empty > .claude-logo,
+  .claude-empty p,
+  .claude-connect > .claude-logo {
+    display: none !important;
+  }
+  .claude-empty h3 {
+    margin: 0 0 8px;
+    font-size: 17px;
+  }
+  .claude-suggestions button {
+    padding: 6px 8px;
+  }
+}
+
+.claude-banner {
+  padding: 14px;
+  border-radius: 14px;
+  font-size: 13px;
+  color: var(--cl-error);
+  background: var(--cl-error-bg);
+  border: 1px solid var(--cl-error-bg);
+  p {
+    margin: 6px 0;
+    color: var(--cl-muted);
+  }
+  code {
+    display: block;
+    padding: 6px 8px;
+    border-radius: 8px;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+    color: var(--cl-text);
+    background: var(--cl-surface);
+    user-select: all;
+  }
+  p code {
+    display: inline;
+    padding: 1px 5px;
+  }
+}
+
+.claude-root .claude-primary {
+  padding: 10px 18px;
+  border: 0;
+  border-radius: 12px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--cl-accent-text);
+  background: var(--cl-accent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  transition: transform 0.12s, opacity 0.12s, background 0.12s;
+  &:hover:not(:disabled) {
+    background: var(--cl-accent-strong);
+    transform: translateY(-1px);
+  }
+  &:disabled {
+    opacity: 0.5;
+  }
+}
+
+.claude-steps {
+  margin: 0;
+  padding-left: 18px;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.5;
+  li {
+    margin-bottom: 8px;
+  }
+  a {
+    color: var(--cl-accent-strong);
+    font-weight: 700;
+  }
+  li:last-child {
+    display: flex;
+    gap: 6px;
+    margin: 0 0 0 -18px;
+    .claude-field.claude-field {
+      flex: 1;
+      min-width: 0;
+      padding: 8px 10px;
+      border: 1px solid var(--cl-border);
+      border-radius: 12px;
+      background: var(--cl-glass-strong);
+      &:focus {
+        border-color: var(--cl-accent);
+      }
+    }
+  }
+}
+
+.claude-connect-error {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--cl-error);
+  background: var(--cl-error-bg);
+}
+
+// dock: follow-ups, attachments, composer ---------------------------------------
+
+.claude-dock {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 10px 10px;
+}
+
+.claude-root .claude-latest {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--cl-text);
+  @include glass(var(--cl-glass-strong), 16px);
+  box-shadow: var(--cl-shine), var(--cl-shadow);
+  transform: translateX(-50%);
+  svg {
+    width: 13px;
+    height: 13px;
+  }
+}
+
+// a single row: chips that don't fit are dropped rather than scrolled
+.claude-followups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  height: 28px;
+  overflow: hidden;
+  button {
+    height: 28px;
+    padding: 0 11px;
+    border: 1px solid var(--cl-border);
+    border-radius: 999px;
+    font-size: 12px;
+    color: var(--cl-muted);
+    background: var(--cl-raised);
+    &:hover {
+      color: var(--cl-text);
+      border-color: var(--cl-accent);
+    }
+  }
+}
+
+.claude-composer {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-end;
+  gap: 4px;
+  margin: 0;
+  padding: 6px;
+  border: 1px solid var(--cl-border);
+  border-radius: 18px;
+  background: var(--cl-glass-strong);
+  box-shadow: var(--cl-shine), var(--cl-shadow);
+  transition: border-color 0.15s, box-shadow 0.15s;
+  &:focus-within {
+    border-color: var(--cl-accent);
+    box-shadow: var(--cl-shine), 0 0 0 3px var(--cl-accent-soft);
+  }
+  .claude-field.claude-field {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 32px;
+    min-height: 32px;
+    max-height: min(160px, 24vh);
+    padding: 5px 4px;
+    resize: none;
+    overflow: hidden auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    line-height: 22px;
+    @include no-scrollbar;
+  }
+}
+
+// model picker, sitting on top of the message box -------------------------------
+
+.claude-model {
+  position: relative;
+  align-self: flex-start;
+  max-width: 100%;
+}
+.claude-root .claude-model-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--cl-text);
+  @include glass(var(--cl-glass-strong), 16px);
+  box-shadow: var(--cl-shine), var(--cl-shadow);
+  &:hover,
+  &[aria-expanded="true"] {
+    border-color: var(--cl-accent);
+  }
+  .claude-logo {
+    flex: none;
+    color: var(--cl-accent);
+  }
+  span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  > svg:last-child {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    color: var(--cl-muted);
+  }
+}
+.claude-model-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 7;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: min(300px, calc(100vw - 40px));
+  max-height: min(380px, 55vh);
+  overflow: hidden auto;
+  padding: 5px;
+  border: 1px solid var(--cl-rim);
+  border-radius: 16px;
+  // solid: text behind a menu must not show through
+  background: var(--cl-bg);
+  box-shadow: var(--cl-shine), var(--cl-float);
+  animation: claude-rise 0.16s ease;
+  @include no-scrollbar;
+}
+.claude-model-title {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--cl-muted);
+  em {
+    font-style: normal;
+    text-transform: capitalize;
+    color: var(--cl-accent);
+  }
+}
+.claude-root .claude-model-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 16px;
+  align-items: center;
+  column-gap: 8px;
+  flex: none;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 10px;
+  text-align: left;
+  color: var(--cl-text);
+  background: transparent;
+  &:hover,
+  &:focus-visible {
+    background: var(--cl-surface);
+  }
+  strong {
+    font-size: 13px;
+    font-weight: 600;
+  }
+  small {
+    grid-column: 1;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--cl-muted);
+  }
+  svg {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    color: var(--cl-accent);
+  }
+}
+.claude-model-note {
+  margin: 0;
+  padding: 4px 10px 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--cl-muted);
+}
+
+// bar extras: chat stack, checkpoint circles, "⋯" menu ----------------------------
+
+// earlier chats pile up to the left of the bar, blurred until hovered
+.claude-stack {
+  position: absolute;
+  right: calc(100% + 34px);
+  // clear of the zoom and undo buttons in the corner
+  bottom: 56px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  width: max-content;
+  max-width: min(240px, 18vw);
+  pointer-events: none;
+}
+
+.claude-root .claude-cp {
+  --depth: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  color: var(--cl-text);
+  @include glass;
+  box-shadow: var(--cl-shadow);
+  pointer-events: auto;
+  opacity: calc(0.9 - var(--depth) * 0.14);
+  filter: blur(calc(1.2px + var(--depth) * 0.5px));
+  transform: scale(calc(1 - var(--depth) * 0.04));
+  transform-origin: right bottom;
+  transition: filter 0.15s, opacity 0.15s, transform 0.15s, border-color 0.15s;
+  &:hover:not(:disabled) {
+    opacity: 1;
+    filter: none;
+    transform: scale(1);
+    border-color: var(--cl-accent);
+  }
+}
+.claude-cp-icon {
+  flex: none;
+  color: var(--cl-accent);
+}
+.claude-cp-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+// checkpoints: one small circle per prompt, the shown one is solid
+.claude-dots {
+  position: absolute;
+  right: calc(100% + 10px);
+  bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.claude-root .claude-dot-cp {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 2px solid var(--cl-accent);
+  border-radius: 50%;
+  background: transparent;
+  opacity: 0.4;
+  transition: opacity 0.15s, transform 0.15s, background 0.15s;
+  &.saved {
+    background: color-mix(in srgb, var(--cl-accent) 35%, transparent);
+  }
+  &:hover {
+    opacity: 0.85;
+    transform: scale(1.2);
+  }
+  &.active {
+    opacity: 1;
+    background: var(--cl-accent);
+    transform: scale(1.15);
+  }
+}
+
+.claude-more {
+  position: relative;
+  flex: none;
+  align-self: center;
+}
+.claude-root .claude-more .claude-icon-btn {
+  width: 24px;
+  height: 20px;
+  font-size: 16px;
+  line-height: 1;
+}
+.claude-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  min-width: 230px;
+  padding: 5px;
+  border: 1px solid var(--cl-rim);
+  border-radius: 14px;
+  background: var(--cl-bg);
+  box-shadow: var(--cl-shine), var(--cl-float);
+  button {
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 9px;
+    font-size: 13px;
+    text-align: left;
+    color: var(--cl-text);
+    background: none;
+    &:hover:not(:disabled) {
+      background: var(--cl-surface);
+    }
+    &:disabled {
+      opacity: 0.4;
+    }
+    &.danger {
+      color: var(--cl-error);
+    }
+  }
+}
+
+// attachments -----------------------------------------------------------------
+
+.claude-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.claude-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 9px;
+  border: 1px solid var(--cl-border);
+  border-radius: 999px;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+  color: var(--cl-muted);
+  background: var(--cl-raised);
+  button {
+    padding: 0 2px;
+    border: 0;
+    color: inherit;
+    background: none;
+  }
+}
+
+.claude-file-error {
+  align-self: center;
+  font-size: 12px;
+  color: var(--cl-error);
+}
+
+// logs: a terminal-style transcript ------------------------------------------
+
+.claude-logs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-family: $mono;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.claude-log-empty {
+  margin: auto;
+  max-width: 300px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--cl-muted);
+}
+.claude-log {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  summary {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    cursor: pointer;
+    list-style: none;
+    &::-webkit-details-marker {
+      display: none;
+    }
+  }
+  time {
+    flex: none;
+    color: var(--cl-muted);
+    opacity: 0.7;
+  }
+  .claude-log-mark {
+    flex: none;
+    width: 1em;
+    text-align: center;
+    color: var(--cl-muted);
+  }
+  .claude-log-body {
+    flex: 1;
+    min-width: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  &.user .claude-log-mark {
+    color: var(--cl-accent);
+  }
+  &.user .claude-log-body,
+  &.meta {
+    color: var(--cl-muted);
+  }
+  &.error,
+  &.error .claude-log-mark {
+    color: var(--cl-error);
+  }
+  &.thinking {
+    display: block;
+    color: var(--cl-muted);
+    font-style: italic;
+  }
+  &.tool {
+    display: block;
+    color: var(--cl-text);
+    .claude-log-mark {
+      color: var(--cl-ok);
+    }
+    &.error .claude-log-mark {
+      color: var(--cl-error);
+    }
+    &.running .claude-log-mark {
+      color: var(--cl-accent);
+      animation: claude-blink 1s ease-in-out infinite;
+    }
+    .claude-log-body b {
+      font-weight: 600;
+    }
+  }
+  .claude-log-result {
+    display: block;
+    color: var(--cl-muted);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .claude-log-elbow {
+    color: var(--cl-muted);
+  }
+  pre {
+    margin: 4px 0;
+    padding: 8px 10px;
+    max-height: 220px;
+    overflow: auto;
+    border: 1px solid var(--cl-border);
+    border-radius: 10px;
+    font: inherit;
+    font-size: 11.5px;
+    white-space: pre-wrap;
+    word-break: break-all;
+    background: var(--cl-raised);
+    @include no-scrollbar;
+  }
+}
+
+// history ---------------------------------------------------------------------
+
+.claude-history {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.claude-root .claude-history-new,
+.claude-root .claude-history-clear {
+  padding: 10px 12px;
+  border: 1px solid var(--cl-border);
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+  color: var(--cl-accent-strong);
+  background: var(--cl-raised);
+  &:hover {
+    border-color: var(--cl-accent);
+  }
+}
+.claude-root .claude-history-clear {
+  margin-top: 6px;
+  font-weight: 500;
+  color: var(--cl-error);
+  background: none;
+}
+.claude-history-item {
+  display: flex;
+  align-items: center;
+  padding-right: 4px;
+  border: 1px solid var(--cl-border);
+  border-radius: 12px;
+  background: var(--cl-raised);
+  transition: border-color 0.15s;
+  &:hover,
+  &.active {
+    border-color: var(--cl-accent);
+  }
+  &.active {
+    background: var(--cl-accent-soft);
+  }
+  > button:first-child {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 9px 12px;
+    border: 0;
+    text-align: left;
+    color: var(--cl-text);
+    background: none;
+  }
+}
+.claude-history-title {
+  overflow: hidden;
+  font-size: 13.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.claude-history-meta {
+  font-size: 11.5px;
+  color: var(--cl-muted);
+}
+.claude-root .claude-history-delete {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  font-size: 16px;
+  color: var(--cl-muted);
+  background: none;
+  &:hover {
+    color: var(--cl-error);
+    background: var(--cl-error-bg);
+  }
+}
+
+// small screens ---------------------------------------------------------------
+
+@media (max-width: 640px) {
+  .claude-panel,
+  .claude-panel.wide {
+    top: 8px;
+    right: 8px;
+    bottom: 8px;
+    width: calc(100% - 16px);
+    // above the editor's floating buttons, which it covers on phones
+    z-index: 101;
+    // little canvas shows around it, so favour legibility over see-through
+    background: var(--cl-bg);
+  }
+  .claude-actions .claude-wide-toggle {
+    display: none;
+  }
+  .claude-bar {
+    left: 12px;
+    width: calc(100% - 24px);
+    transform: none;
+    bottom: 128px;
+  }
+  .agent-dock {
+    bottom: 72px;
+  }
+  .claude-stack,
+  .claude-dots {
+    display: none;
+  }
+  // 16px keeps iOS from zooming into the field on focus
+  .claude-root .claude-field.claude-field {
+    font-size: 16px;
+  }
+}
+
+// rendered markdown --------------------------------------------------------------
+
+.md {
+  font-size: 14px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  > :first-child {
+    margin-top: 0;
+  }
+  > :last-child {
+    margin-bottom: 0;
+  }
+  .md-p {
+    margin: 0 0 10px;
+  }
+  .md-heading {
+    margin: 16px 0 6px;
+    font-family: $serif;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+  h2.md-heading {
+    font-size: 17px;
+  }
+  h3.md-heading {
+    font-size: 15.5px;
+  }
+  h4.md-heading,
+  h5.md-heading,
+  h6.md-heading {
+    font-size: 14px;
+  }
+  a {
+    color: var(--cl-accent-strong);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  strong {
+    font-weight: 700;
+  }
+  .md-list {
+    margin: 0 0 10px;
+    padding-left: 22px;
+    li {
+      margin: 3px 0;
+      padding-left: 2px;
+      > .md-list,
+      > .md-p {
+        margin: 4px 0;
+      }
+      &::marker {
+        color: var(--cl-muted);
+      }
+    }
+    .md-task {
+      list-style: none;
+      margin-left: -20px;
+      input {
+        margin: 0 7px 0 0;
+        accent-color: var(--cl-accent);
+        vertical-align: -1px;
+      }
+    }
+  }
+  .md-quote {
+    margin: 0 0 10px;
+    padding: 2px 0 2px 12px;
+    border-left: 3px solid var(--cl-accent-soft);
+    color: var(--cl-muted);
+  }
+  .md-hr {
+    margin: 14px 0;
+    border: 0;
+    border-top: 1px solid var(--cl-border);
+  }
+  .md-inline-code {
+    padding: 1px 5px;
+    border: 1px solid var(--cl-border);
+    border-radius: 6px;
+    font-family: $mono;
+    font-size: 0.88em;
+    background: var(--cl-surface);
+  }
+  .md-table-wrap {
+    margin: 0 0 10px;
+    overflow-x: auto;
+    border: 1px solid var(--cl-border);
+    border-radius: 12px;
+    background: var(--cl-raised);
+    scrollbar-width: thin;
+  }
+  .md-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+    th,
+    td {
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--cl-border);
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      font-weight: 700;
+      background: var(--cl-surface);
+    }
+    tr:last-child td {
+      border-bottom: 0;
+    }
+    td + td,
+    th + th {
+      border-left: 1px solid var(--cl-border);
+    }
+  }
+  .md-code {
+    margin: 0 0 10px;
+    overflow: hidden;
+    border: 1px solid var(--cl-border);
+    border-radius: 12px;
+    font-style: normal;
+    background: var(--cl-raised);
+    .md-code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 6px 4px 12px;
+      font-size: 11.5px;
+      color: var(--cl-muted);
+      background: var(--cl-surface);
+      border-bottom: 1px solid var(--cl-border);
+      button {
+        padding: 2px 8px;
+        border: 0;
+        border-radius: 6px;
+        font: inherit;
+        color: inherit;
+        background: none;
+        cursor: pointer;
+        &:hover {
+          color: var(--cl-text);
+          background: var(--cl-border);
+        }
+      }
+    }
+    // long lines wrap: nothing in the chat needs its own scrollbar
+    pre {
+      margin: 0;
+      padding: 10px 12px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-family: $mono;
+      font-size: 12.5px;
+      line-height: 1.55;
+      tab-size: 2;
+      code {
+        font: inherit;
+      }
+    }
+    .tok-comment {
+      color: var(--cl-muted);
+      font-style: italic;
+    }
+    .tok-string {
+      color: #3f8f5b;
+    }
+    .tok-number {
+      color: #c2672f;
+    }
+    .tok-keyword {
+      color: #b4538a;
+    }
+  }
+}
+.theme-dark .md .md-code {
+  .tok-string {
+    color: #8bd0a0;
+  }
+  .tok-number {
+    color: #f0a56a;
+  }
+  .tok-keyword {
+    color: #e79ac6;
+  }
+}
+// the thinking text is muted and italic, but code inside it stays plain
+.claude-thinking-body.md {
+  font-size: 12.5px;
+  line-height: 1.5;
+}

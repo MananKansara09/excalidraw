@@ -30,8 +30,11 @@ import {
   DEFAULT_ZOOM,
 } from "@excalidraw/common";
 
+import type { FontFamily } from "@excalidraw/common";
+
 import type { MarkOptional } from "@excalidraw/common/utility-types";
-import type { Zoom } from "@excalidraw/excalidraw/types";
+
+import type { Zoom } from "@excalidraw/common";
 
 import {
   bindBindingElement,
@@ -70,9 +73,9 @@ import { syncInvalidIndices } from "./fractionalIndex";
 
 import {
   DEFAULT_BOUND_TEXT_LABEL_POSITION,
-  getBoundTextElement,
   redrawTextBoundingBox,
 } from "./textElement";
+import { getBoundTextElement } from "./boundText";
 
 import { LinearElementEditor } from "./linearElementEditor";
 
@@ -98,7 +101,6 @@ import type {
   ExcalidrawSelectionElement,
   ExcalidrawTextElement,
   FileId,
-  FontFamilyValues,
   NonDeleted,
   NonDeletedExcalidrawElement,
   NonDeletedSceneElementsMap,
@@ -126,7 +128,7 @@ export type ValidLinearElement = {
   label?: {
     text: string;
     fontSize?: number;
-    fontFamily?: FontFamilyValues;
+    fontFamily?: FontFamily;
     textAlign?: TextAlign;
     verticalAlign?: VerticalAlign;
     /** where along an arrow's path (0-1) the label is centered */
@@ -225,7 +227,7 @@ export type ValidContainer =
       label?: {
         text: string;
         fontSize?: number;
-        fontFamily?: FontFamilyValues;
+        fontFamily?: FontFamily;
         textAlign?: TextAlign;
         verticalAlign?: VerticalAlign;
       } & FragmentConstructorOpts;
@@ -286,6 +288,19 @@ const DEFAULT_LINEAR_ELEMENT_PROPS = {
 };
 
 const DEFAULT_DIMENSION = 100;
+
+/** a zero width is kept when there is a height: the element is vertical */
+const getLinearSize = ({
+  width,
+  height,
+}: {
+  width?: number;
+  height?: number;
+}) => ({
+  width:
+    width === 0 && height ? 0 : width || DEFAULT_LINEAR_ELEMENT_PROPS.width,
+  height: height || DEFAULT_LINEAR_ELEMENT_PROPS.height,
+});
 
 const bindTextToContainer = (
   container: ExcalidrawElement,
@@ -721,8 +736,7 @@ export const convertToExcalidrawElements = (
         break;
       }
       case "line": {
-        const width = element.width || DEFAULT_LINEAR_ELEMENT_PROPS.width;
-        const height = element.height || DEFAULT_LINEAR_ELEMENT_PROPS.height;
+        const { width, height } = getLinearSize(element);
         excalidrawElement = newLinearElement({
           width,
           height,
@@ -733,8 +747,7 @@ export const convertToExcalidrawElements = (
         break;
       }
       case "arrow": {
-        const width = element.width || DEFAULT_LINEAR_ELEMENT_PROPS.width;
-        const height = element.height || DEFAULT_LINEAR_ELEMENT_PROPS.height;
+        const { width, height } = getLinearSize(element);
         excalidrawElement = newArrowElement({
           width,
           height,

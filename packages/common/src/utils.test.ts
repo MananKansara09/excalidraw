@@ -1,3 +1,8 @@
+import { vi } from "vitest";
+
+// Import directly to avoid the @excalidraw/common throttleRAF mock from setupTests.ts.
+import { throttleRAF } from "./utils";
+
 import {
   getNearestScrollableContainer,
   isInputLike,
@@ -7,11 +12,7 @@ import {
   isWritableElement,
   mapFind,
   reduceToCommonValue,
-} from "@excalidraw/common";
-import { vi } from "vitest";
-
-// Import directly to avoid the @excalidraw/common throttleRAF mock from setupTests.ts.
-import { throttleRAF } from "./utils";
+} from "./index";
 
 type RafCallback = FrameRequestCallback;
 
@@ -41,6 +42,30 @@ describe("@excalidraw/common/utils", () => {
       expect(getNearestScrollableContainer(textarea)).toBe(iframeDocument);
 
       iframe.remove();
+    });
+  });
+
+  describe("isWritableElement()", () => {
+    it("treats text-entry inputs as writable, other inputs not", () => {
+      const input = (type: string) => {
+        const element = document.createElement("input");
+        element.type = type;
+        return element;
+      };
+      for (const type of [
+        "text",
+        "number",
+        "password",
+        "search",
+        "email",
+        "url",
+        "tel",
+      ]) {
+        expect(isWritableElement(input(type))).toBe(true);
+      }
+      for (const type of ["checkbox", "radio", "range", "color", "button"]) {
+        expect(isWritableElement(input(type))).toBe(false);
+      }
     });
   });
 

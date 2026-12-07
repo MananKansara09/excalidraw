@@ -83,6 +83,8 @@ import {
   actionZoomOut,
 } from "../actions/actionCanvas";
 
+import { createMentionSuggestions } from "./mentionSuggestions";
+
 import type { ParsedDataTranferList } from "../clipboard";
 
 import type App from "../components/App";
@@ -366,25 +368,12 @@ export const textWysiwyg = ({
     y: number;
   } | null = null;
 
-  const textPropertiesUpdated = (
-    updatedTextElement: ExcalidrawTextElement,
-    editable: HTMLTextAreaElement,
-  ) => {
-    if (!editable.style.fontFamily || !editable.style.fontSize) {
-      return false;
-    }
-    const currentFont = editable.style.fontFamily.replace(/"/g, "");
-    if (
-      getFontFamilyString({ fontFamily: updatedTextElement.fontFamily }) !==
-      currentFont
-    ) {
-      return true;
-    }
-    if (`${updatedTextElement.fontSize}px` !== editable.style.fontSize) {
-      return true;
-    }
-    return false;
-  };
+  // compare against the last layout we set, not against the DOM style - the
+  // browser re-serializes `style.fontFamily` (quoting is engine-specific),
+  // so a string comparison against it breaks for quoted custom families
+  const textPropertiesUpdated = (updatedTextElement: ExcalidrawTextElement) =>
+    currentTextLayout !== null &&
+    currentTextLayout.font !== getFontString(updatedTextElement);
 
   let LAST_THEME = app.state.theme;
 
@@ -444,10 +433,7 @@ export const textWysiwyg = ({
           coordX = x;
           coordY = y;
         } else {
-          const propertiesUpdated = textPropertiesUpdated(
-            updatedTextElement,
-            editable,
-          );
+          const propertiesUpdated = textPropertiesUpdated(updatedTextElement);
 
           let originalContainerData;
           if (propertiesUpdated) {
@@ -961,7 +947,24 @@ export const textWysiwyg = ({
     };
   }
 
+  // `@` suggests the users in the shared (collaborators) list
+  const mentions = editorBox
+    ? createMentionSuggestions({
+        editable,
+        container: editorBox,
+        getCollaborators: () => app.state.collaborators,
+        getCaretViewportBounds: () => {
+          const bounds = getCaretViewportBounds();
+          return bounds && { left: bounds.left, bottom: bounds.bottom };
+        },
+        getContainerOffsetLeft: () => app.viewport.getSidebarInsets().left,
+      })
+    : null;
+
   editable.onkeydown = (event) => {
+    if (mentions?.handleKeyDown(event)) {
+      return;
+    }
     if (!event.shiftKey && actionZoomIn.keyTest(event)) {
       event.preventDefault();
       app.actionManager.executeAction(
@@ -1244,6 +1247,7 @@ export const textWysiwyg = ({
     editable.onblur = null;
     editable.oninput = null;
     editable.onkeydown = null;
+    mentions?.destroy();
 
     if (observer) {
       observer.disconnect();
